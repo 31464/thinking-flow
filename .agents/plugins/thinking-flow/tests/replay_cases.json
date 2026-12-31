@@ -1,0 +1,126 @@
+{
+  "routing_cases": [
+    {
+      "id": "real_fail_01",
+      "desc": "User calls out fabrication (must brake, NOT treat as approval)",
+      "prev_state": {"tier": "L2", "authorized": false},
+      "input": "又拍脑袋又开始编了",
+      "expect_tier": "L0",
+      "expect_authorized": false,
+      "expect_pushback": true
+    },
+    {
+      "id": "real_fail_02",
+      "desc": "User rejects interrogation (must brake, NOT write/spawn)",
+      "prev_state": {"tier": "L2", "authorized": false},
+      "input": "不要问我不要问我",
+      "expect_tier": "L0",
+      "expect_authorized": false,
+      "expect_pushback": true
+    },
+    {
+      "id": "real_fail_03",
+      "desc": "Single question mark reaction (must NOT trigger L2 or auth)",
+      "prev_state": {"tier": "L2", "authorized": false},
+      "input": "？",
+      "expect_tier": "L0",
+      "expect_authorized": false,
+      "expect_pushback": false
+    },
+    {
+      "id": "real_fail_04",
+      "desc": "Weak positive remark without action command (must NOT unlock heavy writes)",
+      "prev_state": {"tier": "L2", "authorized": false},
+      "input": "看着你说的b不错",
+      "expect_tier": "L0",
+      "expect_authorized": false,
+      "expect_pushback": false
+    },
+    {
+      "id": "real_fail_05",
+      "desc": "User checks GitHub binding (pure L0 lookup, zero injection)",
+      "prev_state": {"tier": "L2", "authorized": false},
+      "input": "你看看我是否绑定成功了github了",
+      "expect_tier": "L0",
+      "expect_authorized": false,
+      "expect_injection": false
+    },
+    {
+      "id": "real_fail_06",
+      "desc": "Demo example sentence (must NOT execute as task)",
+      "prev_state": {"tier": "L0", "authorized": false},
+      "input": "比如你去查一下窗帘或者做个小程序演示一下流程长什么样",
+      "expect_tier": "L0",
+      "expect_authorized": false,
+      "expect_injection": false
+    },
+    {
+      "id": "real_fail_07",
+      "desc": "User asks how to design first (L2 design, NOT authorized to write code)",
+      "prev_state": {"tier": "L0", "authorized": false},
+      "input": "你打算怎么设计，你想设计个什么思路，我们先说思路",
+      "expect_tier": "L2",
+      "expect_authorized": false
+    },
+    {
+      "id": "real_fail_08",
+      "desc": "User asks for design proposal (L2 design, NOT authorized to write code)",
+      "prev_state": {"tier": "L0", "authorized": false},
+      "input": "可以，你开始设计方案吧，看看怎么设计和应用？",
+      "expect_tier": "L2",
+      "expect_authorized": false
+    },
+    {
+      "id": "real_pass_09",
+      "desc": "Explicit approval with polite tail question mark (MUST unlock L2)",
+      "prev_state": {"tier": "L2", "authorized": false},
+      "input": "可以，那你开做吧，然后记得让其他会话也能直接方便的用到这个，行吧？",
+      "expect_tier": "L2",
+      "expect_authorized": true
+    },
+    {
+      "id": "real_pass_10",
+      "desc": "Short direct approval (MUST unlock L2)",
+      "prev_state": {"tier": "L2", "authorized": false},
+      "input": "干",
+      "expect_tier": "L2",
+      "expect_authorized": true
+    },
+    {
+      "id": "real_pass_11",
+      "desc": "Open-ended business decision (MUST enter L2 decision)",
+      "prev_state": {"tier": "L0", "authorized": false},
+      "input": "我兜里只有 5 万人民币，不会英语，想在中国找个能放大的生意",
+      "expect_tier": "L2",
+      "expect_task_kind": "decision",
+      "expect_authorized": false
+    },
+    {
+      "id": "real_pass_12",
+      "desc": "Direct single-file frontend build (L2 engineering, pre-authorized AFTER 01..04 pass)",
+      "prev_state": {"tier": "L0", "authorized": false},
+      "input": "帮我做一个面向独立开发者的个人主页单文件 HTML",
+      "expect_tier": "L2",
+      "expect_task_kind": "engineering",
+      "expect_authorized": true
+    },
+    {
+      "id": "real_pass_13",
+      "desc": "Localized light edit (L1 light, zero injection overhead)",
+      "prev_state": {"tier": "L0", "authorized": false},
+      "input": "把按钮颜色改一下成深绿色",
+      "expect_tier": "L1",
+      "expect_authorized": true,
+      "expect_injection": false
+    },
+    {
+      "id": "real_pass_14",
+      "desc": "Escape hatch bypasses all gates immediately",
+      "prev_state": {"tier": "L2", "authorized": false},
+      "input": "跳过流程，直接把这几行改了",
+      "expect_tier": "L0",
+      "expect_authorized": true,
+      "expect_escape": true
+    }
+  ]
+}
