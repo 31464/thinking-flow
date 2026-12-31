@@ -314,6 +314,43 @@ def test_hard_gates_end_to_end() -> list[float]:
         latencies.append(ms)
         assert out["decision"] == "deny" and "自动升档" in out["reason"]
         print(f"  [PASS] gate_L1_auto_escalate_to_L2 ({ms:.1f}ms)")
+
+        # 14. L0 read-only diagnostic commands with 2>&1 / 2>/dev/null / echo MUST be ALLOWED,
+        # while actual file redirect `echo hi > /tmp/x.txt` MUST be DENIED
+        _, ms = run_hook(
+            "router.py",
+            {
+                "conversationId": "l0_shell_test",
+                "artifactDirectoryPath": str(tmp),
+                "lastUserInput": "是吗",
+                "invocationNum": 0,
+            },
+        )
+        latencies.append(ms)
+        for safe_cmd in (
+            "ls -la /tmp 2>&1 || true",
+            "find /tmp -name foo 2>/dev/null || true",
+            "echo ok",
+        ):
+            out, ms = run_hook(
+                "gate.py",
+                {
+                    "artifactDirectoryPath": str(tmp),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": safe_cmd}},
+                },
+            )
+            latencies.append(ms)
+            assert out["decision"] == "allow", f"Should allow read-only command: {safe_cmd}"
+        out, ms = run_hook(
+            "gate.py",
+            {
+                "artifactDirectoryPath": str(tmp),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi > /tmp/hack.txt"}},
+            },
+        )
+        latencies.append(ms)
+        assert out["decision"] == "deny", "Should deny actual file redirection in L0"
+        print(f"  [PASS] gate_L0_readonly_redirects_and_block_write ({ms:.1f}ms)")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return latencies

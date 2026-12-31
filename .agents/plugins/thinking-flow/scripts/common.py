@@ -74,6 +74,8 @@ SAFE_READONLY_CMD_PREFIXES = (
     "du ",
     "df ",
     "ps ",
+    "echo ",
+    "true",
 )
 
 MUTATING_SHELL_TOKENS = (
@@ -204,12 +206,17 @@ def is_readonly_shell_command(cmd: str) -> bool:
     s = (cmd or "").strip()
     if not s:
         return True
-    lower = f" {s.lower()} "
+    # Strip harmless stderr/devnull redirects before checking for file write redirects
+    sanitized = re.sub(r"\b2\s*>&\s*1\b", "", s)
+    sanitized = re.sub(r"\b1\s*>&\s*2\b", "", sanitized)
+    sanitized = re.sub(r"\b2\s*>\s*/dev/null\b", "", sanitized)
+    sanitized = re.sub(r"\b&\s*>\s*/dev/null\b", "", sanitized)
+    lower = f" {sanitized.lower()} "
     for tok in MUTATING_SHELL_TOKENS:
         if tok in lower:
             return False
-    # Split chained && or ; commands and verify each segment starts with safe prefix
-    segments = re.split(r"&&|\|\||;", s)
+    # Split chained &&, ||, ; or | segments and verify each segment starts with safe prefix
+    segments = re.split(r"&&|\|\||;|\|", sanitized)
     for seg in segments:
         seg = seg.strip()
         if not seg:

@@ -4,21 +4,21 @@ Antigravity 通用硬闸思维流插件（独立、零耦合、纯 Python 标准
 
 核心原则：**能用闸的不用话，能验产物的不验脑子，能拿掉的判断不留给模型。**
 
-## 怎么让其他会话直接用上（3 种方式）
+## 怎么在不同环境用上（如实区分远端网页 vs 本机）
 
-### 方式 1：远端网页会话自动生效（推荐）
-在 Antigravity 里把本仓库 `31464/thinking-flow` 关联到你的 **Project（项目资源）** 中。
-以后在该项目下新开的任何远端会话，VM 克隆本仓库后会自动发现 `.agents/plugins/thinking-flow/`，**无需手动安装，直接生效**。
+### 方式 1：远端网页会话（推荐用云同步技能 `thinking-flow`）
+实测验证：Antigravity 远端网页会话跨新对话只同步用户云端技能（`save_skill`）与 `GEMINI.md`，**不会**自动加载仓库子目录里的 `.agents/plugins/*/hooks.json`。
+因此在远端网页新会话里，请直接使用已保存的云同步技能 **`thinking-flow`**（附带确定性校验脚本 `scripts/check_flow.py`），在任意新会话里直接指定“用 `thinking-flow` 技能”即可调起并跑机检。
 
-### 方式 2：本机 Antigravity CLI / IDE / 桌面端永久全局生效
-在本机克隆本仓库并执行一键安装脚本（装进 `~/.gemini/config/plugins/thinking-flow/`）：
+### 方式 2：本机 Antigravity CLI / IDE / 桌面端（原生 `hooks.json` 物理硬闸）
+在本机克隆本仓库并执行一键安装脚本（装进 `~/.gemini/config/plugins/thinking-flow/`），新开会话自动挂载 `PreInvocation` / `PreToolUse` / `PostToolUse` 底层硬拦截：
 
 ```bash
 git clone https://github.com/31464/thinking-flow.git
 bash thinking-flow/install.sh
 ```
 
-装完后，本机所有项目的新会话自动生效。随时可以在 `~/.gemini/config/config.json` 里一键开关：
+随时可以在本机 `~/.gemini/config/config.json` 里一键开关（注意必须包在 `"plugins"` 下）：
 
 ```json
 {
@@ -27,10 +27,6 @@ bash thinking-flow/install.sh
   }
 }
 ```
-
-### 方式 3：无项目关联的临时远端会话
-在新会话里直接对 Agent 说一句话：
-> 拉取 `31464/thinking-flow` 并运行 `install.sh` 启用思维流插件
 
 ---
 
