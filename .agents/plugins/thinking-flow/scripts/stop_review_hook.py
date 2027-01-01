@@ -147,14 +147,11 @@ def main() -> None:
         emit_json({"decision": "continue", "reason": CONTINUE_REASON})
         return
 
-    # 8. Text-only deliverable: allow if reviewed, short, or Step 1 selector table
+    # 8. Text-only deliverable: allow only if reviewed or genuinely short (<600 chars)
     if last_review_seq != -1:
         emit_json({})
         return
-    if len(final_text) < 1200:
-        emit_json({})
-        return
-    if len(final_text) < 2200 and ("?" in final_text[-160:] or "？" in final_text[-160:]):
+    if len(final_text) < 600:
         emit_json({})
         return
 
