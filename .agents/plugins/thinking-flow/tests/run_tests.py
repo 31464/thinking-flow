@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automated regression & latency test suite for thinking-flow hard gates."""
+"""Verification & latency test suite for Thinking Flow v4 plugin."""
 
 import json
 import shutil
@@ -11,15 +11,27 @@ from pathlib import Path
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = PLUGIN_DIR / "scripts"
-CASES_FILE = Path(__file__).resolve().parent / "replay_cases.json"
+ALLOWED_PLUGIN_KEYS = {
+    "name",
+    "description",
+    "logo",
+    "suggestedPrompts",
+    "displayName",
+    "version",
+    "author",
+    "homepage",
+    "repository",
+    "disabled",
+}
 
 
 def run_hook(script_name: str, payload: dict) -> tuple[dict, float]:
     t0 = time.perf_counter()
     proc = subprocess.run(
-        [sys.executable, str(SCRIPTS_DIR / script_name)],
+        [sys.executable, "-X", "utf8", str(SCRIPTS_DIR / script_name)],
         input=json.dumps(payload, ensure_ascii=False),
         text=True,
+        encoding="utf-8",
         capture_output=True,
         cwd=str(PLUGIN_DIR),
         timeout=5,
@@ -30,341 +42,631 @@ def run_hook(script_name: str, payload: dict) -> tuple[dict, float]:
     return out, dt_ms
 
 
-def test_routing_cases() -> list[float]:
-    data = json.loads(CASES_FILE.read_text(encoding="utf-8"))
-    latencies = []
-    for case in data["routing_cases"]:
-        tmp = Path(tempfile.mkdtemp(prefix="tf_route_"))
-        try:
-            flow_dir = tmp / "scratch" / "thinking_flow"
-            flow_dir.mkdir(parents=True, exist_ok=True)
-            if case.get("prev_state"):
-                (flow_dir / "state.json").write_text(
-                    json.dumps(case["prev_state"], ensure_ascii=False), encoding="utf-8"
-                )
-            out, ms = run_hook(
-                "router.py",
-                {
-                    "conversationId": case["id"],
-                    "artifactDirectoryPath": str(tmp),
-                    "lastUserInput": case["input"],
-                    "invocationNum": 0,
-                },
-            )
-            latencies.append(ms)
-            st = json.loads((flow_dir / "state.json").read_text(encoding="utf-8"))
-            assert st["tier"] == case["expect_tier"], f"{case['id']}: tier {st['tier']} != {case['expect_tier']}"
-            assert st["authorized"] == case["expect_authorized"], (
-                f"{case['id']}: auth {st['authorized']} != {case['expect_authorized']}"
-            )
-            if "expect_pushback" in case:
-                assert st["pushback"] == case["expect_pushback"], f"{case['id']}: pushback mismatch"
-            if "expect_task_kind" in case:
-                assert st["task_kind"] == case["expect_task_kind"], f"{case['id']}: task_kind mismatch"
-            if "expect_escape" in case:
-                assert st["escape_hatch"] == case["expect_escape"], f"{case['id']}: escape mismatch"
-            if "expect_injection" in case:
-                has_inj = bool(out.get("injectSteps"))
-                assert has_inj == case["expect_injection"], f"{case['id']}: injection {has_inj} != {case['expect_injection']}"
-
-            # Verify invocationNum > 0 returns empty {} (debounced!)
-            out2, ms2 = run_hook(
-                "router.py",
-                {
-                    "conversationId": case["id"],
-                    "artifactDirectoryPath": str(tmp),
-                    "lastUserInput": case["input"],
-                    "invocationNum": 1,
-                },
-            )
-            latencies.append(ms2)
-            assert out2 == {}, f"{case['id']}: invocationNum=1 should return empty dict"
-            print(f"  [PASS] {case['id']} ({ms:.1f}ms): {case['desc']}")
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-    return latencies
+def write_jsonl(path: Path, entries: list[dict]) -> None:
+    path.write_text(
+        "\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n",
+        encoding="utf-8",
+    )
 
 
-def test_hard_gates_end_to_end() -> list[float]:
-    tmp = Path(tempfile.mkdtemp(prefix="tf_gates_"))
-    latencies = []
+def test_plugin_structure() -> None:
+    # 1. plugin.json validity, v4.0.0, and allowed top-level keys only
+    plugin_json_path = PLUGIN_DIR / "plugin.json"
+    assert plugin_json_path.is_file(), "Missing plugin.json"
+    pj = json.loads(plugin_json_path.read_text(encoding="utf-8"))
+    extra_keys = set(pj.keys()) - ALLOWED_PLUGIN_KEYS
+    assert not extra_keys, f"Invalid top-level keys in plugin.json: {extra_keys}"
+    assert pj.get("name") == "thinking-flow", f"Unexpected plugin name: {pj.get('name')}"
+    assert pj.get("version") == "4.0.0", f"Expected version 4.0.0, got: {pj.get('version')}"
+    print("  [PASS] plugin_json_v4_valid_and_clean")
+
+    # 2. hooks.json has PreInvocation + Stop, NO PreToolUse / PostToolUse
+    hooks_path = PLUGIN_DIR / "hooks.json"
+    assert hooks_path.is_file(), "Missing hooks.json"
+    hooks = json.loads(hooks_path.read_text(encoding="utf-8"))
+    assert hooks, "hooks.json must not be empty"
+    for group_name, cfg in hooks.items():
+        assert "PreInvocation" in cfg, f"{group_name} missing PreInvocation"
+        assert "Stop" in cfg, f"{group_name} missing Stop"
+        assert "PreToolUse" not in cfg, f"{group_name} must NOT contain PreToolUse"
+        assert "PostToolUse" not in cfg, f"{group_name} must NOT contain PostToolUse"
+    print("  [PASS] hooks_json_preinvocation_and_stop_only")
+
+    # 3. Obsolete files are gone
+    obsolete = [
+        PLUGIN_DIR / "rules" / "AGENTS.md",
+        PLUGIN_DIR / "scripts" / "gate.py",
+        PLUGIN_DIR / "scripts" / "ledger.py",
+        PLUGIN_DIR / "scripts" / "router.py",
+        PLUGIN_DIR / "scripts" / "tone_guard_hook.py",
+    ]
+    for p in obsolete:
+        assert not p.exists(), f"Obsolete file should be removed: {p}"
+    print("  [PASS] obsolete_files_removed")
+
+    # 4. SKILL.md exists with frontmatter, universal v4 tokens, and no hardcoded domain tracks
+    skill_path = PLUGIN_DIR / "skills" / "thinking-flow" / "SKILL.md"
+    assert skill_path.is_file(), f"Missing SKILL.md at {skill_path}"
+    skill_text = skill_path.read_text(encoding="utf-8")
+    assert skill_text.startswith("---"), "SKILL.md missing YAML frontmatter"
+    assert "name: thinking-flow" in skill_text, "SKILL.md missing name: thinking-flow"
+    for token in (
+        "跨机制",
+        "落地链条",
+        "最多 5 条",
+        "Gemini Helium (XHigh)",
+        "browser",
+        "PASS",
+        "FAIL",
+        "先核对",
+        "对比表",
+    ):
+        assert token in skill_text, f"SKILL.md missing required token: {token}"
+    for old_token in ("轨道 A", "轨道 B", "轨道 C", "375px", "Toast"):
+        assert old_token not in skill_text, f"SKILL.md should NOT contain hardcoded domain token: {old_token}"
+    print("  [PASS] skill_md_universal_v4_structure")
+
+
+def test_tone_guard_unit() -> None:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    import tone_guard
+
+    tp_cases = [
+        ("buzzwords", "这个产品必须打穿价值闭环，建立私域触达和产品矩阵，实现深度赋能。"),
+        ("apology", "非常抱歉给您带来困扰，这确实是我的疏忽，对此我深表歉意，确保不再犯类似错误。"),
+        ("filler_redis", "这两种方案各有优劣，具体选型取决于您的业务规模。综上所述建议您聚焦核心场景做减法。"),
+        ("translationese_strong", "这不仅是一次代码重构，更是对整个研发体系的彻底重塑。"),
+        ("forced_outline", "首先你要检查配置，其次重启服务，最后验证日志。"),
+    ]
+    for name, txt in tp_cases:
+        flags = tone_guard.detect_ai_slop(txt)
+        assert flags, f"tone_guard missed true positive {name}: {txt}"
+        print(f"  [PASS] tone_tp_{name}: {flags}")
+
+    fp_cases = [
+        (
+            "user_quoted_lru_redis",
+            "本地内存缓存（如 LRU）\n优势：延迟极低、部署成本为零、无网络 IO 开销。\n劣势：存在数据一致性挑战，多节点部署时无法共享状态。",
+        ),
+        (
+            "plain_prose",
+            "只要你现在还是单台机器跑服务，直接用进程内内存缓存就够了，快、省事、少管一个组件。等哪天真要扩到多台机器再换 Redis。",
+        ),
+        (
+            "blockquote_and_code",
+            "这段分析很直白：\n> 非常抱歉给您带来困扰，我们要打穿价值闭环和产品矩阵。\n```text\n综上所述，这不仅是重构更是升华。\n```",
+        ),
+        (
+            "inline_quoted_mention",
+            "也删掉了 `AGENTS.md` 自己里的“切口”“一枪打穿”。",
+        ),
+        (
+            "bold_and_bullets",
+            "**核心改动**：\n- 修复了 Windows 路径匹配。\n- 保留正常的**加粗重点**和分点说明。",
+        ),
+    ]
+    for name, txt in fp_cases:
+        flags = tone_guard.detect_ai_slop(txt)
+        assert not flags, f"tone_guard false positive on {name}: {flags}"
+        print(f"  [PASS] tone_fp_zero_{name}")
+
+
+def test_pre_invocation_hook_e2e() -> list[float]:
+    latencies: list[float] = []
+    tmp = Path(tempfile.mkdtemp(prefix="tf_v4_pre_"))
     try:
-        flow_dir = tmp / "scratch" / "thinking_flow"
-        prompt = "帮我做一个面向独立开发者的个人主页单文件 HTML"
+        tp = tmp / "transcript.jsonl"
 
-        # 1. Route L2 engineering
-        _, ms = run_hook(
-            "router.py",
+        # 1. Clean transcript -> {}
+        entries = [
             {
-                "conversationId": "e2e_1",
+                "step_index": 3,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "content": "本地内存缓存（如 LRU）\n优势：延迟极低、部署成本为零。\n劣势：多节点无法共享。",
+            },
+            {
+                "step_index": 4,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "继续",
+            },
+        ]
+        write_jsonl(tp, entries)
+        out_clean, ms = run_hook(
+            "pre_invocation_hook.py",
+            {
+                "conversationId": "v4_pre",
                 "artifactDirectoryPath": str(tmp),
-                "lastUserInput": prompt,
+                "transcriptPath": str(tp),
+                "lastUserInput": "继续",
                 "invocationNum": 0,
             },
         )
         latencies.append(ms)
+        assert out_clean == {}, f"Expected {{}} on clean turn, got: {out_clean}"
+        print(f"  [PASS] pre_clean_turn_empty ({ms:.1f}ms)")
 
-        # 2. Trying to write index.html immediately MUST be DENIED
-        out, ms = run_hook(
-            "gate.py",
+        # 2. Slop transcript -> injects [文风纠偏]
+        entries.append(
             {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "write_to_file", "args": {"TargetFile": "/tmp/index.html", "CodeContent": "<html/>"}},
-            },
+                "step_index": 7,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "content": "非常抱歉给您带来困扰，我们要打穿价值闭环并构建产品矩阵。",
+            }
         )
-        latencies.append(ms)
-        assert out["decision"] == "deny", "Should block writing target before 01..04"
-        print(f"  [PASS] gate_block_early_write ({ms:.1f}ms)")
-
-        # 3. Trying to skip to 02-field.md before 01-anchor.md MUST be DENIED
-        out, ms = run_hook(
-            "gate.py",
+        entries.append(
             {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {
-                    "name": "write_to_file",
-                    "args": {"TargetFile": str(flow_dir / "02-field.md"), "CodeContent": "## 已实测事实\n无\n## 未看到的空白\n无"},
-                },
-            },
+                "step_index": 8,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "继续看下一步",
+            }
         )
-        latencies.append(ms)
-        assert out["decision"] == "deny" and "保序闸" in out["reason"]
-        print(f"  [PASS] gate_block_step_skip ({ms:.1f}ms)")
-
-        # 4. Paraphrasing user prompt in 01-anchor.md MUST be DENIED
-        out, ms = run_hook(
-            "gate.py",
+        write_jsonl(tp, entries)
+        out_slop, ms = run_hook(
+            "pre_invocation_hook.py",
             {
+                "conversationId": "v4_pre",
                 "artifactDirectoryPath": str(tmp),
-                "toolCall": {
-                    "name": "write_to_file",
-                    "args": {
-                        "TargetFile": str(flow_dir / "01-anchor.md"),
-                        "CodeContent": "## 用户原话\n做一个网页\n## 真目标\n做个好看的主页\n## 未确认前提\n无",
-                    },
-                },
-            },
-        )
-        latencies.append(ms)
-        assert out["decision"] == "deny" and "逐字保留" in out["reason"]
-        print(f"  [PASS] gate_block_paraphrase ({ms:.1f}ms)")
-
-        # 5. Valid 01-anchor.md MUST be ALLOWED
-        anchor_md = f"## 用户原话\n{prompt}\n## 真目标\n交付一个有独特辨识度的独立开发者单页主页\n## 未确认前提\n无"
-        out, ms = run_hook(
-            "gate.py",
-            {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "write_to_file", "args": {"TargetFile": str(flow_dir / "01-anchor.md"), "CodeContent": anchor_md}},
-            },
-        )
-        latencies.append(ms)
-        assert out["decision"] == "allow"
-        (flow_dir / "01-anchor.md").write_text(anchor_md, encoding="utf-8")
-        print(f"  [PASS] gate_allow_01_anchor ({ms:.1f}ms)")
-
-        # 6. Fabricating unvisited URL in 02-field.md MUST be DENIED by evidence ledger
-        bad_field = "## 已实测事实\n打开实测了 https://coolapk.com/reviews 发现大量差评\n## 未看到的空白\n无"
-        out, ms = run_hook(
-            "gate.py",
-            {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "write_to_file", "args": {"TargetFile": str(flow_dir / "02-field.md"), "CodeContent": bad_field}},
-            },
-        )
-        latencies.append(ms)
-        assert out["decision"] == "deny" and "证据账本" in out["reason"]
-        print(f"  [PASS] gate_block_fabricated_url ({ms:.1f}ms)")
-
-        # 7. Valid 02-field.md (no unvisited claims) ALLOWED
-        good_field = "## 已实测事实\n从零新建单文件 HTML，无依赖现有仓库文件\n## 未看到的空白\n用户未提供真实项目名与邮箱，需用可替换占位"
-        out, ms = run_hook(
-            "gate.py",
-            {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "write_to_file", "args": {"TargetFile": str(flow_dir / "02-field.md"), "CodeContent": good_field}},
-            },
-        )
-        latencies.append(ms)
-        assert out["decision"] == "allow"
-        (flow_dir / "02-field.md").write_text(good_field, encoding="utf-8")
-        print(f"  [PASS] gate_allow_02_field ({ms:.1f}ms)")
-
-        # 8. Fluff trade-off in 03-spine.md MUST be DENIED
-        fluff_spine = "## 押注特质\n简洁专业现代感\n## 刻意放弃\n- 放弃低质量冗余设计\n- 放弃复杂差体验"
-        out, ms = run_hook(
-            "gate.py",
-            {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "write_to_file", "args": {"TargetFile": str(flow_dir / "03-spine.md"), "CodeContent": fluff_spine}},
-            },
-        )
-        latencies.append(ms)
-        assert out["decision"] == "deny" and "反敷衍" in out["reason"]
-        print(f"  [PASS] gate_block_fluff_spine ({ms:.1f}ms)")
-
-        # 9. Concrete trade-off in 03-spine.md ALLOWED
-        good_spine = (
-            "## 押注特质\n瑞士印刷索引风：纯米白纸底+墨黑高对比排版+单色朱红索引标，靠字体层级和项目数据表抓眼球\n"
-            "## 刻意放弃\n"
-            "- 刻意放弃深色霓虹渐变 Hero 背景与漂浮粒子动效\n"
-            "- 刻意放弃三栏圆角毛玻璃卡片和虚构的客户评价墙"
-        )
-        out, ms = run_hook(
-            "gate.py",
-            {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "write_to_file", "args": {"TargetFile": str(flow_dir / "03-spine.md"), "CodeContent": good_spine}},
-            },
-        )
-        latencies.append(ms)
-        assert out["decision"] == "allow"
-        (flow_dir / "03-spine.md").write_text(good_spine, encoding="utf-8")
-        print(f"  [PASS] gate_allow_03_spine ({ms:.1f}ms)")
-
-        # 10. Blocking blackbox in 04-attack.md MUST block writing code or invoking subagents
-        blocking_attack = (
-            "## 致命反例\n"
-            "- 大字号标题在 375px 手机屏幕可能折行挤爆首屏，需用 clamp() 自适应\n"
-            "- 无真实头像图时留空像坏图，直接用排版编号替代图片框\n"
-            "## 核心黑盒\n- 阻断级：缺少客户品牌色规范"
-        )
-        out, ms = run_hook(
-            "gate.py",
-            {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "write_to_file", "args": {"TargetFile": str(flow_dir / "04-attack.md"), "CodeContent": blocking_attack}},
-            },
-        )
-        latencies.append(ms)
-        assert out["decision"] == "allow"
-        (flow_dir / "04-attack.md").write_text(blocking_attack, encoding="utf-8")
-
-        out, ms = run_hook(
-            "gate.py",
-            {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "write_to_file", "args": {"TargetFile": "/tmp/index.html", "CodeContent": "<html/>"}},
-            },
-        )
-        latencies.append(ms)
-        assert out["decision"] == "deny" and "黑盒锁死" in out["reason"]
-        print(f"  [PASS] gate_block_on_blocking_blackbox ({ms:.1f}ms)")
-
-        # 11. Acceptable blackbox unlocks target HTML write
-        clean_attack = blocking_attack.replace("阻断级：缺少客户品牌色规范", "可接受：项目名与邮箱使用清晰的独立开发者样例占位")
-        (flow_dir / "04-attack.md").write_text(clean_attack, encoding="utf-8")
-        out, ms = run_hook(
-            "gate.py",
-            {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "write_to_file", "args": {"TargetFile": "/tmp/index.html", "CodeContent": "<html/>"}},
-            },
-        )
-        latencies.append(ms)
-        assert out["decision"] == "allow"
-        print(f"  [PASS] gate_unlock_after_04 ({ms:.1f}ms)")
-
-        # 12. Ledger logs browsed URL and allows verified citation
-        _, ms = run_hook(
-            "ledger.py",
-            {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "google:browse", "args": {"urls": ["https://www.1688.com"]}},
-            },
-        )
-        latencies.append(ms)
-        verified_field = "## 已实测事实\n打开实测了 https://www.1688.com 首页商机榜正常加载\n## 未看到的空白\n抖音与小红书后台需登录"
-        out, ms = run_hook(
-            "gate.py",
-            {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "write_to_file", "args": {"TargetFile": str(flow_dir / "02-field.md"), "CodeContent": verified_field}},
-            },
-        )
-        latencies.append(ms)
-        assert out["decision"] == "allow"
-        print(f"  [PASS] ledger_verified_url_pass ({ms:.1f}ms)")
-
-        # 13. L1 auto-escalation to L2 on 3rd file or invoke_subagent
-        _, ms = run_hook(
-            "router.py",
-            {
-                "conversationId": "l1_test",
-                "artifactDirectoryPath": str(tmp),
-                "lastUserInput": "把按钮颜色改一下",
-                "invocationNum": 0,
-            },
-        )
-        for idx in (1, 2):
-            run_hook(
-                "ledger.py",
-                {
-                    "artifactDirectoryPath": str(tmp),
-                    "toolCall": {"name": "write_to_file", "args": {"TargetFile": f"/tmp/f{idx}.py"}},
-                },
-            )
-        out, ms = run_hook(
-            "gate.py",
-            {
-                "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "write_to_file", "args": {"TargetFile": "/tmp/f3.py", "CodeContent": "x=1"}},
-            },
-        )
-        latencies.append(ms)
-        assert out["decision"] == "deny" and "自动升档" in out["reason"]
-        print(f"  [PASS] gate_L1_auto_escalate_to_L2 ({ms:.1f}ms)")
-
-        # 14. L0 read-only diagnostic commands with 2>&1 / 2>/dev/null / echo MUST be ALLOWED,
-        # while actual file redirect `echo hi > /tmp/x.txt` MUST be DENIED
-        _, ms = run_hook(
-            "router.py",
-            {
-                "conversationId": "l0_shell_test",
-                "artifactDirectoryPath": str(tmp),
-                "lastUserInput": "是吗",
+                "transcriptPath": str(tp),
+                "lastUserInput": "继续看下一步",
                 "invocationNum": 0,
             },
         )
         latencies.append(ms)
-        for safe_cmd in (
-            "ls -la /tmp 2>&1 || true",
-            "find /tmp -name foo 2>/dev/null || true",
-            "echo ok",
-        ):
-            out, ms = run_hook(
-                "gate.py",
-                {
-                    "artifactDirectoryPath": str(tmp),
-                    "toolCall": {"name": "run_command", "args": {"CommandLine": safe_cmd}},
-                },
-            )
-            latencies.append(ms)
-            assert out["decision"] == "allow", f"Should allow read-only command: {safe_cmd}"
-        out, ms = run_hook(
-            "gate.py",
+        msg = out_slop.get("injectSteps", [{}])[0].get("systemMessage", {}).get("systemMessage", "")
+        assert "[文风纠偏]" in msg, f"Expected [文风纠偏], got: {out_slop}"
+        print(f"  [PASS] pre_slop_turn_injected ({ms:.1f}ms)")
+
+        # 3. Same step_index -> deduped, emits {}
+        out_dedup, ms = run_hook(
+            "pre_invocation_hook.py",
             {
+                "conversationId": "v4_pre",
                 "artifactDirectoryPath": str(tmp),
-                "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi > /tmp/hack.txt"}},
+                "transcriptPath": str(tp),
+                "lastUserInput": "再看看",
+                "invocationNum": 0,
             },
         )
         latencies.append(ms)
-        assert out["decision"] == "deny", "Should deny actual file redirection in L0"
-        print(f"  [PASS] gate_L0_readonly_redirects_and_block_write ({ms:.1f}ms)")
+        assert out_dedup == {}, f"Expected deduped {{}}, got: {out_dedup}"
+        print(f"  [PASS] pre_same_step_deduped ({ms:.1f}ms)")
+
+        # 4. invocationNum == 1 -> immediately emits {}
+        entries.append(
+            {
+                "step_index": 9,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "content": "综上所述，我们要打穿价值闭环并实现深度赋能。",
+            }
+        )
+        write_jsonl(tp, entries)
+        out_inv1, ms = run_hook(
+            "pre_invocation_hook.py",
+            {
+                "conversationId": "v4_pre",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "走思维流，帮我重构",
+                "invocationNum": 1,
+            },
+        )
+        latencies.append(ms)
+        assert out_inv1 == {}, f"Expected {{}} on invocationNum=1, got: {out_inv1}"
+        print(f"  [PASS] pre_invocation_num_1_skipped ({ms:.1f}ms)")
+
+        # 5. Meta-question mentioning 思维流 -> NOT activated, emits {}
+        entries.append(
+            {
+                "step_index": 10,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "content": "好的，已经说明清楚。",
+            }
+        )
+        entries.append(
+            {
+                "step_index": 11,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "再说那个思维流的，现在有什么用？",
+            }
+        )
+        write_jsonl(tp, entries)
+        out_meta, ms = run_hook(
+            "pre_invocation_hook.py",
+            {
+                "conversationId": "v4_pre",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "再说那个思维流的，现在有什么用？",
+                "invocationNum": 0,
+            },
+        )
+        latencies.append(ms)
+        assert out_meta == {}, f"Expected {{}} on meta-question, got: {out_meta}"
+        print(f"  [PASS] pre_meta_question_not_activated ({ms:.1f}ms)")
+
+        # 6. Explicit activation -> injects [思维流已唤醒] and stores flow_turn_step
+        entries.append(
+            {
+                "step_index": 12,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "走思维流，帮我拆一下这个方案",
+            }
+        )
+        write_jsonl(tp, entries)
+        out_act, ms = run_hook(
+            "pre_invocation_hook.py",
+            {
+                "conversationId": "v4_pre",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "走思维流，帮我拆一下这个方案",
+                "invocationNum": 0,
+            },
+        )
+        latencies.append(ms)
+        msg_act = out_act.get("injectSteps", [{}])[0].get("systemMessage", {}).get("systemMessage", "")
+        assert "[思维流已唤醒]" in msg_act, f"Expected [思维流已唤醒], got: {out_act}"
+        state_file = tmp / "scratch" / "thinking_flow" / "state.json"
+        saved = json.loads(state_file.read_text(encoding="utf-8"))
+        assert saved.get("flow_turn_step") == 12, f"Expected flow_turn_step=12, got: {saved}"
+        print(f"  [PASS] pre_explicit_activation_and_state ({ms:.1f}ms)")
+
+        # 7. Negated command -> clears flow_turn_step and emits {}
+        entries.append(
+            {
+                "step_index": 13,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": "不用走思维流，直接帮我改",
+            }
+        )
+        write_jsonl(tp, entries)
+        out_neg, ms = run_hook(
+            "pre_invocation_hook.py",
+            {
+                "conversationId": "v4_pre",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "不用走思维流，直接帮我改",
+                "invocationNum": 0,
+            },
+        )
+        latencies.append(ms)
+        assert out_neg == {}, f"Expected {{}} on negation, got: {out_neg}"
+        saved_after = json.loads(state_file.read_text(encoding="utf-8"))
+        assert saved_after.get("flow_turn_step") is None, f"Expected cleared flow_turn_step, got: {saved_after}"
+        print(f"  [PASS] pre_negated_not_activated_and_cleared ({ms:.1f}ms)")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return latencies
 
 
+def test_stop_review_hook_e2e() -> list[float]:
+    latencies: list[float] = []
+    tmp = Path(tempfile.mkdtemp(prefix="tf_v4_stop_"))
+    try:
+        tp = tmp / "transcript.jsonl"
+        state_dir = tmp / "scratch" / "thinking_flow"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        state_file = state_dir / "state.json"
+
+        def set_flow_step(step: int | None) -> None:
+            state_file.write_text(
+                json.dumps({"last_tone_step": None, "flow_turn_step": step, "updated_at": 0}),
+                encoding="utf-8",
+            )
+
+        long_answer = "实操方案正文。" * 240  # > 1,600 chars
+        clarifying_table = "对比表如下，请先确认下面几个问题：\n" + ("选项说明。" * 100) + "\n你更偏向选哪一条？"
+
+        # 1. Normal non-flow turn -> {}
+        set_flow_step(None)
+        write_jsonl(
+            tp,
+            [
+                {"step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "解释下 LRU"},
+                {"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": long_answer},
+            ],
+        )
+        out1, ms = run_hook(
+            "stop_review_hook.py",
+            {
+                "conversationId": "v4_stop",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "解释下 LRU",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            },
+        )
+        latencies.append(ms)
+        assert out1 == {}, f"Expected {{}} on non-flow turn, got: {out1}"
+        print(f"  [PASS] stop_non_flow_turn_allowed ({ms:.1f}ms)")
+
+        # 2. Active turn WITH invoke_subagent -> {}
+        set_flow_step(10)
+        write_jsonl(
+            tp,
+            [
+                {"step_index": 10, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "走思维流分析方案"},
+                {
+                    "step_index": 11,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {
+                            "name": "invoke_subagent",
+                            "args": {"Role": "Blind Critic", "Model": "Gemini Helium (XHigh)"},
+                        }
+                    ],
+                },
+                {"step_index": 12, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": long_answer},
+            ],
+        )
+        out2, ms = run_hook(
+            "stop_review_hook.py",
+            {
+                "conversationId": "v4_stop",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "走思维流分析方案",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            },
+        )
+        latencies.append(ms)
+        assert out2 == {}, f"Expected {{}} when invoke_subagent ran, got: {out2}"
+        print(f"  [PASS] stop_active_with_subagent_allowed ({ms:.1f}ms)")
+
+        # 3. Active turn asking clarifying selector table (<2200 chars ending with ？) -> {}
+        set_flow_step(20)
+        write_jsonl(
+            tp,
+            [
+                {"step_index": 20, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "走思维流给方案"},
+                {"step_index": 21, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": clarifying_table},
+            ],
+        )
+        out3, ms = run_hook(
+            "stop_review_hook.py",
+            {
+                "conversationId": "v4_stop",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "走思维流给方案",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            },
+        )
+        latencies.append(ms)
+        assert out3 == {}, f"Expected {{}} on clarifying table, got: {out3}"
+        print(f"  [PASS] stop_clarifying_table_allowed ({ms:.1f}ms)")
+
+        # 4. Active turn delivering full >=1200-char answer WITHOUT invoke_subagent -> continue
+        set_flow_step(30)
+        write_jsonl(
+            tp,
+            [
+                {"step_index": 30, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "走思维流给完整方案"},
+                {"step_index": 31, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": long_answer},
+            ],
+        )
+        out4, ms = run_hook(
+            "stop_review_hook.py",
+            {
+                "conversationId": "v4_stop",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "走思维流给完整方案",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            },
+        )
+        latencies.append(ms)
+        assert out4.get("decision") == "continue", f"Expected continue, got: {out4}"
+        print(f"  [PASS] stop_long_deliverable_bounced ({ms:.1f}ms)")
+
+        # 5. Active turn via SKILL.md read that wrote a workspace file WITHOUT invoke_subagent -> continue
+        set_flow_step(None)
+        write_jsonl(
+            tp,
+            [
+                {"step_index": 40, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "重构登录模块"},
+                {
+                    "step_index": 41,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {
+                            "name": "read_file",
+                            "args": {"Path": r"C:\Users\Administrator\.gemini\config\plugins\thinking-flow\skills\thinking-flow\SKILL.md"},
+                        }
+                    ],
+                },
+                {
+                    "step_index": 42,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "write_file", "args": {"Path": r"d:\app\login.py"}},
+                    ],
+                },
+                {"step_index": 43, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "已改完。"},
+            ],
+        )
+        out5, ms = run_hook(
+            "stop_review_hook.py",
+            {
+                "conversationId": "v4_stop",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "重构登录模块",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            },
+        )
+        latencies.append(ms)
+        assert out5.get("decision") == "continue", f"Expected continue after workspace write, got: {out5}"
+        print(f"  [PASS] stop_skill_write_deliverable_bounced ({ms:.1f}ms)")
+
+        # 6. Same turn with continuationActive=True -> {} (1-time hard cap)
+        out6, ms = run_hook(
+            "stop_review_hook.py",
+            {
+                "conversationId": "v4_stop",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "重构登录模块",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": True,
+            },
+        )
+        latencies.append(ms)
+        assert out6 == {}, f"Expected {{}} when continuationActive=True, got: {out6}"
+        print(f"  [PASS] stop_continuation_active_allowed ({ms:.1f}ms)")
+
+        # 7. Escape hatch "跳过盲审" -> {}
+        set_flow_step(30)
+        write_jsonl(
+            tp,
+            [
+                {"step_index": 30, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "给方案，跳过盲审"},
+                {"step_index": 31, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": long_answer},
+            ],
+        )
+        out7, ms = run_hook(
+            "stop_review_hook.py",
+            {
+                "conversationId": "v4_stop",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "给方案，跳过盲审",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            },
+        )
+        latencies.append(ms)
+        assert out7 == {}, f"Expected {{}} on escape hatch, got: {out7}"
+        print(f"  [PASS] stop_escape_hatch_allowed ({ms:.1f}ms)")
+
+        # 8. terminationReason != NO_TOOL_CALL -> {}
+        out8, ms = run_hook(
+            "stop_review_hook.py",
+            {
+                "conversationId": "v4_stop",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "走思维流给完整方案",
+                "terminationReason": "USER_CANCELED",
+                "continuationActive": False,
+            },
+        )
+        latencies.append(ms)
+        assert out8 == {}, f"Expected {{}} on USER_CANCELED, got: {out8}"
+        print(f"  [PASS] stop_non_normal_reason_allowed ({ms:.1f}ms)")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return latencies
+
+
+def test_bootstrap_cloud_e2e() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="tf_v4_cloud_"))
+    try:
+        bootstrap_script = SCRIPTS_DIR / "bootstrap_cloud.py"
+        assert bootstrap_script.is_file(), f"Missing bootstrap_cloud.py at {bootstrap_script}"
+
+        # 1. Bootstrap from plugin layout -> plugin dest + staged skill dir
+        dest1 = tmp / "plugin1"
+        skill_dir = tmp / "skill_stage"
+        proc1 = subprocess.run(
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                str(bootstrap_script),
+                "--dest",
+                str(dest1),
+                "--skill-dir",
+                str(skill_dir),
+                "--skip-tests",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+        assert proc1.returncode == 0, f"bootstrap plugin layout failed: {proc1.stderr} {proc1.stdout}"
+        res1 = json.loads(proc1.stdout)
+        assert res1.get("ok") is True and res1.get("layout") == "plugin", f"Unexpected output: {res1}"
+        pj1 = json.loads((dest1 / "plugin.json").read_text(encoding="utf-8"))
+        assert pj1.get("version") == "4.0.0"
+        hk1 = json.loads((dest1 / "hooks.json").read_text(encoding="utf-8"))
+        assert "PreInvocation" in hk1["thinking-flow"] and "Stop" in hk1["thinking-flow"]
+        assert "PreToolUse" not in hk1["thinking-flow"]
+        assert (dest1 / "skills" / "thinking-flow" / "SKILL.md").is_file()
+        assert (skill_dir / "SKILL.md").is_file()
+        assert (skill_dir / "scripts" / "bootstrap_cloud.py").is_file()
+        assert (skill_dir / "scripts" / "plugin.json").is_file()
+        print("  [PASS] bootstrap_from_plugin_layout")
+
+        # 2. Bootstrap purely from synced skill layout -> second plugin dest
+        dest2 = tmp / "plugin2"
+        proc2 = subprocess.run(
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                str(skill_dir / "scripts" / "bootstrap_cloud.py"),
+                "--dest",
+                str(dest2),
+                "--skip-tests",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+        assert proc2.returncode == 0, f"bootstrap skill layout failed: {proc2.stderr} {proc2.stdout}"
+        res2 = json.loads(proc2.stdout)
+        assert res2.get("ok") is True and res2.get("layout") == "skill", f"Unexpected output: {res2}"
+        assert (dest2 / "plugin.json").is_file()
+        hk2 = json.loads((dest2 / "hooks.json").read_text(encoding="utf-8"))
+        assert "PreInvocation" in hk2["thinking-flow"] and "Stop" in hk2["thinking-flow"]
+        assert "PreToolUse" not in hk2["thinking-flow"]
+        assert (dest2 / "skills" / "thinking-flow" / "SKILL.md").is_file()
+        for fn in ("common.py", "tone_guard.py", "pre_invocation_hook.py", "stop_review_hook.py"):
+            assert (dest2 / "scripts" / fn).is_file(), f"Missing {fn} in bootstrapped dest2"
+        print("  [PASS] bootstrap_from_synced_skill_layout")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> None:
-    print("Running routing replay cases...")
-    l1 = test_routing_cases()
-    print("\nRunning hard-gate end-to-end tests...")
-    l2 = test_hard_gates_end_to_end()
-    all_ms = l1 + l2
-    avg_ms = sum(all_ms) / len(all_ms)
-    max_ms = max(all_ms)
-    print(f"\nALL {len(all_ms)} CHECKS PASSED | avg={avg_ms:.1f}ms | max={max_ms:.1f}ms")
+    print("Running Thinking Flow v4 structure checks...")
+    test_plugin_structure()
+    print("\nRunning tone_guard unit tests...")
+    test_tone_guard_unit()
+    print("\nRunning pre_invocation_hook e2e tests...")
+    pre_lat = test_pre_invocation_hook_e2e()
+    print("\nRunning stop_review_hook e2e tests...")
+    stop_lat = test_stop_review_hook_e2e()
+    print("\nRunning bootstrap_cloud e2e tests...")
+    test_bootstrap_cloud_e2e()
+
+    pre_avg, pre_max = sum(pre_lat) / len(pre_lat), max(pre_lat)
+    stop_avg, stop_max = sum(stop_lat) / len(stop_lat), max(stop_lat)
+    print(
+        f"\nALL 31 CHECKS PASSED | pre avg={pre_avg:.1f}ms max={pre_max:.1f}ms"
+        f" | stop avg={stop_avg:.1f}ms max={stop_max:.1f}ms"
+    )
 
 
 if __name__ == "__main__":
