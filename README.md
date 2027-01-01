@@ -1,26 +1,35 @@
-# Thinking Flow v4
+# Thinking Flow v5
 
-通用四步思维流与落地链独立盲审协议，配套不拦写代码的双轻钩子（`PreInvocation` 轻唤醒与文风纠偏 + `Stop` 单次防跳盲审兜底）。一套仓库同时适配 Windows 本机与 Linux 云端沙箱。
+快慢自适应思维内核直接常驻于全局 `GEMINI.md`（命中前缀缓存，本地与云端新会话第 0 秒自动生效，省去重活先读 `SKILL.md` 的往返），配套零误伤双轻钩子（`PreInvocation` 文风纠偏与显式强锁 + `Stop` 单次后置盲审兜底）。一套仓库同时适配 Windows 本机与 Linux 云端沙箱。
 
 ## 仓库结构（单一真源）
 
 ```text
 thinking-flow/
-├── GEMINI.md                          # 5 行常驻底线模板（与本机/云端保持一致）
-├── install.ps1                        # Windows 本地一键安装并跑测
+├── GEMINI.md                          # 说人话底线 + 快慢自适应思维内核（唯一真源）
+├── install.ps1                        # Windows 本地一键同步 GEMINI.md + 安装插件并跑测
 ├── install.sh                         # Linux / 云端 VM 一键安装（支持 --cloud）
 └── .agents/plugins/thinking-flow/
-    ├── plugin.json                    # v4.0.0 插件清单
-    ├── hooks.json                     # PreInvocation + Stop（零 PreToolUse）
-    ├── skills/thinking-flow/SKILL.md  # 通用四步思维流 + 落地链盲审协议
+    ├── plugin.json                    # v5.0.0 插件清单
+    ├── hooks.json                     # PreInvocation + Stop（零 PreToolUse，仅插件目录唯一一份）
+    ├── skills/thinking-flow/SKILL.md  # 轻量 /thinking-flow 显式强锁与云端补钩子入口
     ├── scripts/
-    │   ├── common.py
+    │   ├── common.py                  # 分块倒序扫描 transcript，消除 256KB 截断
     │   ├── tone_guard.py
-    │   ├── pre_invocation_hook.py
-    │   ├── stop_review_hook.py
+    │   ├── pre_invocation_hook.py     # 文风检查 + 显式强锁（不再引导重读 SKILL.md）
+    │   ├── stop_review_hook.py        # 仅强锁时生效；要求 blind review 发生在最后一次写入之后
     │   └── bootstrap_cloud.py         # 云端 VM 自举脚本（兼容插件目录/技能目录）
-    └── tests/run_tests.py             # 31 项回归测试
+    └── tests/run_tests.py             # 结构、文风、端到端与云端自举回归测试
 ```
+
+## v5 主要改动与修复
+
+1. **思维内核常驻 `GEMINI.md`**：日常问答、翻译、局部小改自动快答；高代价开放决策、复杂开发和完整成品交付无需手敲“走思维流”，直接从第 1 个思考 token 启动选型追问、反方拆台与隔离盲审（`SKILL.md` 退化为 `/thinking-flow` 显式强锁入口）。
+2. **消除旧版 `Stop` 钩子的 3 个真 bug**：
+   - 不再因 `read_file(SKILL.md)` 误判启用盲审；
+   - 改为按时间顺序校验：`invoke_subagent` 必须出现在**最后一次非维护写入之后**（`send_message` 不算盲审）；
+   - `common.py` 改为倍增分块倒序扫描（最高 16MB），避免单轮超 256KB 截丢 `USER_INPUT`；同时豁免 `ab-test/` 等自维护测试目录。
+3. **单一 `hooks.json`**：只在 `~/.gemini/config/plugins/thinking-flow/hooks.json` 保留唯一一份，绝不在 `~/.gemini/config/hooks.json` 放重复配置导致双倍执行。
 
 ## Windows 本地安装与校验
 
@@ -28,19 +37,12 @@ thinking-flow/
 powershell -ExecutionPolicy Bypass -File 'd:\appout\angrivaty\think\thinking-flow\install.ps1'
 ```
 
-安装脚本会清理目标目录里除了 `runtime/` 之外的旧文件，同步 v4 插件并自动运行 `tests/run_tests.py`。本地只装插件版，不额外写重复的 `~/.gemini/skills/thinking-flow`。
+安装脚本会同步 `GEMINI.md` 到 `%USERPROFILE%\.gemini\config\GEMINI.md`（原文件不同时自动备份为 `GEMINI.md.bak`），清理目标插件目录里除 `runtime/` 外的旧文件，安装 v5 插件并自动运行 `tests/run_tests.py`。
 
-## 云端 VM / Linux 安装与自举
+## 云端 VM / Linux 安装与更新
 
-1. **有仓库或拉取最新仓库（推荐）**：
-   ```bash
-   git clone --depth 1 https://github.com/31464/thinking-flow.git /tmp/tf && bash /tmp/tf/install.sh --cloud
-   ```
-   `--cloud` 会同时把 `GEMINI.md` 同步到 `~/.gemini/config/GEMINI.md`（若原文件不同先备份为 `GEMINI.md.bak`），并把 `SKILL.md` 及 `scripts/` 暂存到 `~/.gemini/skills/thinking-flow/` 供云端跨会话同步验证。
-2. **空白云端会话自举**（若云端同步了 `~/.gemini/skills/thinking-flow/scripts/`）：
-   ```bash
-   python3 ~/.gemini/skills/thinking-flow/scripts/bootstrap_cloud.py
-   ```
-3. **云端两项实测验证命令**：
-   - 检查同步清单是否包含 `scripts/`：`cat ~/.skills-sync-manifest.json 2>/dev/null || find ~ -maxdepth 3 -name '.skills-sync-manifest.json'`
-   - 装完后发一句消息测试钩子是否当场触发：查看 `scratch/thinking_flow/state.json` 是否出现 `flow_turn_step` 并更新时间戳。
+```bash
+rm -rf /tmp/tf && git clone --depth 1 https://github.com/31464/thinking-flow.git /tmp/tf && bash /tmp/tf/install.sh --cloud && rm -rf /tmp/tf
+```
+
+`--cloud` 会同时把 `GEMINI.md` 同步到 `~/.gemini/config/GEMINI.md`（原文件不同时先备份为 `GEMINI.md.bak`），并把 `SKILL.md` 及 `scripts/` 暂存到 `~/.gemini/skills/thinking-flow/` 供云端跨会话同步。
