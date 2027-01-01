@@ -1,7 +1,7 @@
 {
   "name": "thinking-flow",
   "displayName": "Thinking Flow",
-  "version": "6.0.0",
+  "version": "6.1.0",
   "description": "极简路由常驻 GEMINI.md + 三轨轻量思维内核 SKILL.md + 确定性硬检 tf_gate.py + 并行隔离双审（Risk/Value、Code、浏览器实测+截图评审），配套零误伤双轻钩子。",
   "author": {
     "name": "31464"

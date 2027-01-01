@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic lightweight gate for Thinking Flow v6.0.0 (zero-daemon, pure stdlib)."""
+"""Deterministic lightweight gate for Thinking Flow v6.1.0 (zero-daemon, pure stdlib)."""
 
 from __future__ import annotations
 
@@ -68,6 +68,18 @@ def _load_json_dict(path: Path, label: str) -> tuple[dict[str, Any] | None, str 
     if not isinstance(data, dict):
         return None, f"{label} JSON root must be an object, got {type(data).__name__}"
     return data, None
+
+
+def _normalize_source_for_compare(src: str) -> str:
+    """Normalize URL/text source for overlap comparison (ignores scheme, fragment, trailing slash)."""
+    s = src.strip()
+    if re.match(r"^https?://", s, re.IGNORECASE):
+        parsed = urlparse(s)
+        netloc = (parsed.netloc or "").lower()
+        path = parsed.path.rstrip("/")
+        query = f"?{parsed.query}" if parsed.query else ""
+        return f"{netloc}{path}{query}"
+    return s
 
 
 def _is_valid_source(src: str, base_dirs: list[Path]) -> tuple[bool, str]:
@@ -229,6 +241,11 @@ def check_decision(
             f"body.md readable prose length {prose_len} exceeds max_chars ceiling {max_chars}; compress redundant prose while keeping routes, math, redlines, and first steps"
         )
 
+    mode = anchor.get("decision_mode")
+    if not isinstance(mode, str) or mode not in ("open", "closed"):
+        errors.append(f"anchor.decision_mode must be 'open' or 'closed', got {mode!r}")
+        mode = None
+
     for field in ("goal", "scale_note"):
         if not isinstance(anchor.get(field), str) or not anchor[field].strip():
             errors.append(f"anchor.{field} must be a non-empty string")
@@ -241,48 +258,166 @@ def check_decision(
     if workspace is not None:
         base_dirs.insert(0, workspace.resolve())
 
-    anchor_sources: set[str] = set()
+    # Separate sets so a single comprehensive doc can appear in both kinds without overwriting
+    landscape_sources: set[str] = set()
+    constraint_sources: set[str] = set()
     vfacts = anchor.get("verified_facts")
     if not isinstance(vfacts, list) or len(vfacts) == 0:
         errors.append("anchor.verified_facts must be a non-empty list")
     else:
         for i, item in enumerate(vfacts):
-            if not isinstance(item, dict) or not str(item.get("claim", "")).strip():
+            if not isinstance(item, dict) or not isinstance(item.get("claim"), str) or not item["claim"].strip():
                 errors.append(f"anchor.verified_facts[{i}] missing claim")
                 continue
-            src = str(item.get("source", "")).strip()
+            kind = item.get("kind")
+            if not isinstance(kind, str) or kind not in ("landscape", "constraint"):
+                errors.append(
+                    f"anchor.verified_facts[{i}] kind must be 'landscape' or 'constraint', got {kind!r}"
+                )
+                continue
+            raw_src = item.get("source")
+            src = raw_src.strip() if isinstance(raw_src, str) else ""
             ok, reason = _is_valid_source(src, base_dirs)
             if not ok:
                 errors.append(f"anchor.verified_facts[{i}] invalid source: {reason}")
+            elif kind == "landscape":
+                landscape_sources.add(src)
             else:
-                anchor_sources.add(src)
+                constraint_sources.add(src)
+
+        if not landscape_sources:
+            errors.append("anchor.verified_facts must contain at least 1 valid 'landscape' fact")
+        if not constraint_sources:
+            errors.append("anchor.verified_facts must contain at least 1 valid 'constraint' fact")
+        if landscape_sources and constraint_sources:
+            norm_land = {_normalize_source_for_compare(s) for s in landscape_sources}
+            norm_cons = {_normalize_source_for_compare(s) for s in constraint_sources}
+            if norm_land == norm_cons:
+                errors.append(
+                    "anchor.verified_facts 'landscape' and 'constraint' source sets must not be identical (fragment/slash/scheme ignored)"
+                )
+
+    kept_names: set[str] = set()
+    if mode == "open":
+        pool = anchor.get("candidate_pool")
+        if not isinstance(pool, list) or len(pool) < 5:
+            errors.append("anchor.candidate_pool must be a list of at least 5 candidates when decision_mode is 'open'")
+        else:
+            seen_names: set[str] = set()
+            rejected_count = 0
+            for i, item in enumerate(pool):
+                if not isinstance(item, dict):
+                    errors.append(f"anchor.candidate_pool[{i}] must be an object")
+                    continue
+                raw_name = item.get("name")
+                name = raw_name.strip() if isinstance(raw_name, str) else ""
+                if not name:
+                    errors.append(f"anchor.candidate_pool[{i}] missing name")
+                    continue
+                name_key = name.lower()
+                if name_key in seen_names:
+                    errors.append(f"anchor.candidate_pool[{i}] duplicates candidate name '{name}'")
+                seen_names.add(name_key)
+
+                status = item.get("status")
+                if not isinstance(status, str) or status not in ("kept", "rejected"):
+                    errors.append(
+                        f"anchor.candidate_pool[{i}] ({name}) status must be 'kept' or 'rejected', got {status!r}"
+                    )
+                    continue
+                if status == "rejected":
+                    reason_val = item.get("reason")
+                    if not isinstance(reason_val, str) or not reason_val.strip():
+                        errors.append(f"anchor.candidate_pool[{i}] ({name}) rejected item requires non-empty reason")
+                    else:
+                        rejected_count += 1
+                else:
+                    kept_names.add(name_key)
+                    basis_val = item.get("basis")
+                    basis_items: list[str] = []
+                    if isinstance(basis_val, str):
+                        if basis_val.strip():
+                            basis_items = [basis_val.strip()]
+                        else:
+                            errors.append(f"anchor.candidate_pool[{i}] ({name}) kept item basis must be non-empty")
+                    elif isinstance(basis_val, list):
+                        if not basis_val or not all(isinstance(b, str) and b.strip() for b in basis_val):
+                            errors.append(
+                                f"anchor.candidate_pool[{i}] ({name}) kept item basis list must contain non-empty strings"
+                            )
+                        else:
+                            basis_items = [b.strip() for b in basis_val]
+                    else:
+                        errors.append(
+                            f"anchor.candidate_pool[{i}] ({name}) kept item basis must be a non-empty string or list of non-empty strings"
+                        )
+                    for b in basis_items:
+                        if b not in landscape_sources:
+                            errors.append(
+                                f"anchor.candidate_pool[{i}] ({name}) basis not in anchor 'landscape' sources: '{b}'"
+                            )
+
+            if rejected_count < 2:
+                errors.append(
+                    f"anchor.candidate_pool must contain at least 2 rejected candidates with reasons, got {rejected_count}"
+                )
+            if not (2 <= len(kept_names) <= 3):
+                errors.append(
+                    f"anchor.candidate_pool must keep 2 to 3 candidates in 'open' mode, got {len(kept_names)}"
+                )
 
     routes = meta.get("routes")
-    if not isinstance(routes, list) or len(routes) < 2:
-        errors.append("meta.routes must contain at least 2 routes")
+    min_routes = 1 if mode == "closed" else 2
+    if not isinstance(routes, list) or len(routes) < min_routes:
+        errors.append(f"meta.routes must contain at least {min_routes} route(s) for decision_mode={mode or 'unknown'!r}")
     else:
         seen_mech: set[str] = set()
+        seen_route_names: set[str] = set()
         for i, r in enumerate(routes):
             if not isinstance(r, dict):
                 errors.append(f"meta.routes[{i}] must be an object")
                 continue
             for rf in ("name", "mechanism", "bet", "sacrifice"):
-                if not str(r.get(rf, "")).strip():
+                val = r.get(rf)
+                if not isinstance(val, str) or not val.strip():
                     errors.append(f"meta.routes[{i}] missing '{rf}'")
-            mech = str(r.get("mechanism", "")).strip().lower()
+            r_name = r.get("name").strip().lower() if isinstance(r.get("name"), str) and r.get("name").strip() else ""
+            if r_name:
+                if r_name in seen_route_names:
+                    errors.append(f"meta.routes[{i}] duplicates route name '{r.get('name').strip()}'")
+                seen_route_names.add(r_name)
+            mech = (
+                r.get("mechanism").strip().lower()
+                if isinstance(r.get("mechanism"), str) and r.get("mechanism").strip()
+                else ""
+            )
             if mech:
                 if mech in seen_mech:
                     errors.append(f"meta.routes[{i}] duplicates mechanism '{mech}'")
                 seen_mech.add(mech)
 
-    used_sources = meta.get("verified_sources_used")
-    if not isinstance(used_sources, list) or len(used_sources) == 0:
-        errors.append("meta.verified_sources_used must be a non-empty list")
-    else:
-        for src in used_sources:
-            s = str(src).strip()
-            if s not in anchor_sources:
-                errors.append(f"meta.verified_sources_used item not in anchor.verified_facts: '{s}'")
+            for field, allowed_set, kind_label in (
+                ("landscape_sources", landscape_sources, "landscape"),
+                ("constraint_sources", constraint_sources, "constraint"),
+            ):
+                src_list = r.get(field)
+                if not isinstance(src_list, list) or len(src_list) == 0:
+                    errors.append(f"meta.routes[{i}].{field} must be a non-empty list of strings")
+                    continue
+                for j, raw_s in enumerate(src_list):
+                    if not isinstance(raw_s, str) or not raw_s.strip():
+                        errors.append(f"meta.routes[{i}].{field}[{j}] must be a non-empty string")
+                        continue
+                    s = raw_s.strip()
+                    if s not in allowed_set:
+                        errors.append(
+                            f"meta.routes[{i}].{field}[{j}] not in anchor '{kind_label}' sources: '{s}'"
+                        )
+
+        if mode == "open" and kept_names and seen_route_names != kept_names:
+            errors.append(
+                f"meta.routes names {sorted(seen_route_names)} must match anchor.candidate_pool kept names {sorted(kept_names)}"
+            )
 
     equations = meta.get("equations")
     if not isinstance(equations, list):
@@ -438,7 +573,7 @@ def check_web(manifest_path: Path) -> list[str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Thinking Flow v6.0.0 deterministic gate")
+    parser = argparse.ArgumentParser(description="Thinking Flow v6.1.0 deterministic gate")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_dec = sub.add_parser("check-decision")
