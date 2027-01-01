@@ -38,7 +38,7 @@ LINUX_HOOKS = {
 FALLBACK_PLUGIN_JSON = {
     "name": "thinking-flow",
     "displayName": "Thinking Flow",
-    "version": "5.0.0",
+    "version": "5.1.0",
     "description": "快慢自适应思维内核（常驻 GEMINI.md，本地与云端第 0 秒同步），配套零误伤双轻钩子（PreInvocation 文风纠偏与显式强锁 + Stop 单次后置盲审兜底）。",
     "author": {"name": "31464"},
     "repository": "https://github.com/31464/thinking-flow",

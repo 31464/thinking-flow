@@ -76,7 +76,7 @@ def test_plugin_structure() -> None:
     extra_keys = set(pj.keys()) - ALLOWED_PLUGIN_KEYS
     assert not extra_keys, f"Invalid top-level keys in plugin.json: {extra_keys}"
     assert pj.get("name") == "thinking-flow", f"Unexpected plugin name: {pj.get('name')}"
-    assert pj.get("version") == "5.0.0", f"Expected version 5.0.0, got: {pj.get('version')}"
+    assert pj.get("version") == "5.1.0", f"Expected version 5.1.0, got: {pj.get('version')}"
     pass_check("plugin_json_v5_valid_and_clean")
 
     # 2. hooks.json has PreInvocation + Stop, NO PreToolUse / PostToolUse
@@ -127,6 +127,8 @@ def test_plugin_structure() -> None:
     gemini_text = gemini_path.read_text(encoding="utf-8")
     for token in (
         "【快慢自适应思维流】",
+        "自己扛起全套思考",
+        "禁反问甩锅",
         "跨机制",
         "127.0.0.1",
         "Gemini Helium (XHigh)",
@@ -135,6 +137,9 @@ def test_plugin_structure() -> None:
         assert token in gemini_text, f"GEMINI.md missing required token: {token}"
     assert "必须按 thinking-flow 技能完成" not in gemini_text, (
         "GEMINI.md should NOT contain obsolete redirect to thinking-flow skill"
+    )
+    assert "第一轮只给千字内" not in gemini_text, (
+        "GEMINI.md should NOT contain obsolete Turn-1 stop-and-ask rule"
     )
     pass_check("gemini_md_v5_kernel_valid")
 
@@ -450,7 +455,8 @@ def test_stop_review_hook_e2e() -> list[float]:
             )
 
         long_answer = "实操方案正文。" * 240  # > 1,600 chars
-        clarifying_table = "对比表如下，请先确认下面几个问题：\n" + ("选项说明。" * 100) + "\n你更偏向选哪一条？"
+        short_reply = "缺少你的 GitHub 仓库权限，请先在 Plugins -> GitHub 授权后再继续。"
+        medium_question_answer = "方案对比与分析。" * 110 + "\n你更偏向哪一条路线？"  # ~900 chars ending with ？
 
         # 1. Normal non-flow turn -> {}
         set_flow_step(None)
@@ -662,16 +668,40 @@ def test_stop_review_hook_e2e() -> list[float]:
         assert out6.get("decision") == "continue", f"Expected continue on >256KB turn, got: {out6}"
         pass_check(f"stop_active_over_256kb_turn_bounced ({ms:.1f}ms)")
 
-        # 7. Active turn asking clarifying selector table (<2200 chars ending with ？) -> {}
+        # 7a. Active turn giving a genuinely short (<600 chars) credential/permission reply -> {}
         set_flow_step(50)
         write_jsonl(
             tp,
             [
-                {"step_index": 50, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "走思维流给方案"},
-                {"step_index": 51, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": clarifying_table},
+                {"step_index": 50, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "走思维流帮我提 PR"},
+                {"step_index": 51, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": short_reply},
             ],
         )
-        out7, ms = run_hook(
+        out7a, ms = run_hook(
+            "stop_review_hook.py",
+            {
+                "conversationId": "v5_stop",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": "走思维流帮我提 PR",
+                "terminationReason": "NO_TOOL_CALL",
+                "continuationActive": False,
+            },
+        )
+        latencies.append(ms)
+        assert out7a == {}, f"Expected {{}} on short reply (<600 chars), got: {out7a}"
+        pass_check(f"stop_short_reply_allowed ({ms:.1f}ms)")
+
+        # 7b. Active turn giving ~900-char answer ending with ？ without invoke_subagent -> MUST bounce
+        set_flow_step(55)
+        write_jsonl(
+            tp,
+            [
+                {"step_index": 55, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "走思维流给方案"},
+                {"step_index": 56, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": medium_question_answer},
+            ],
+        )
+        out7b, ms = run_hook(
             "stop_review_hook.py",
             {
                 "conversationId": "v5_stop",
@@ -683,8 +713,10 @@ def test_stop_review_hook_e2e() -> list[float]:
             },
         )
         latencies.append(ms)
-        assert out7 == {}, f"Expected {{}} on clarifying table, got: {out7}"
-        pass_check(f"stop_clarifying_table_allowed ({ms:.1f}ms)")
+        assert out7b.get("decision") == "continue", (
+            f"Expected continue on >=600-char reply ending with ？, got: {out7b}"
+        )
+        pass_check(f"stop_medium_question_answer_bounced ({ms:.1f}ms)")
 
         # 8. Active turn delivering full >=1200-char answer WITHOUT invoke_subagent -> continue
         set_flow_step(60)
@@ -834,7 +866,7 @@ def test_bootstrap_cloud_e2e() -> None:
         res1 = json.loads(proc1.stdout)
         assert res1.get("ok") is True and res1.get("layout") == "plugin", f"Unexpected output: {res1}"
         pj1 = json.loads((dest1 / "plugin.json").read_text(encoding="utf-8"))
-        assert pj1.get("version") == "5.0.0", f"Expected 5.0.0, got {pj1.get('version')}"
+        assert pj1.get("version") == "5.1.0", f"Expected 5.1.0, got {pj1.get('version')}"
         hk1 = json.loads((dest1 / "hooks.json").read_text(encoding="utf-8"))
         assert "PreInvocation" in hk1["thinking-flow"] and "Stop" in hk1["thinking-flow"]
         assert "PreToolUse" not in hk1["thinking-flow"]
