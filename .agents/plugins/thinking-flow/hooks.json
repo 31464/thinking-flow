@@ -1,35 +1,18 @@
 {
-  "thinking-flow-gate": {
+  "thinking-flow": {
     "enabled": true,
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python3 ./scripts/router.py",
+        "command": "python3 ./scripts/pre_invocation_hook.py",
         "timeout": 5
       }
     ],
-    "PreToolUse": [
+    "Stop": [
       {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ./scripts/gate.py",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ./scripts/ledger.py",
-            "timeout": 5
-          }
-        ]
+        "type": "command",
+        "command": "python3 ./scripts/stop_review_hook.py",
+        "timeout": 5
       }
     ]
   }
