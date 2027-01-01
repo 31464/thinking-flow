@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Zero-blocking PreInvocation hook for Thinking Flow v4.
+"""Zero-blocking PreInvocation hook for Thinking Flow v5.
 Runs only on invocationNum == 0:
 1. Lightweight anti-AI-slop check on previous turn (zero rerun, {} when clean).
-2. Explicit opt-in wakeup when the user asks to run thinking-flow (no intent guessing).
+2. Explicit opt-in lock when the user asks to run thinking-flow or /thinking-flow
+   (reuses GEMINI.md directly without forcing an extra SKILL.md read).
 Never intercepts tools or edits.
 """
 
@@ -40,8 +41,8 @@ ACTIVATE_RE = re.compile(
 )
 
 WAKEUP_NOTICE = (
-    "[思维流已唤醒] 本轮请先读取并严格执行 thinking-flow 的 SKILL.md"
-    "（缺关键条件先给短选型表问清；若产出完整成品，交付前必须完成隔离上下文的独立盲审或真实介质实测）。"
+    "[思维流已强锁] 本轮已显式锁定按 GEMINI.md 的四步思维流执行（无需额外读取 SKILL.md）。"
+    "缺关键条件先给千字内跨机制对比表问清；若产出完整成品，交付前必须在最后一次写入后完成隔离上下文独立盲审或真实浏览器实测。"
 )
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal stdlib helpers for thinking-flow v4 PreInvocation and Stop hooks."""
+"""Minimal stdlib helpers for thinking-flow v5 PreInvocation and Stop hooks."""
 
 import hashlib
 import json
@@ -82,6 +82,28 @@ def save_state(flow_dir: Path, st: Dict[str, Any]) -> None:
     )
 
 
+def _parse_json_entries(chunk: bytes, drop_partial_first: bool) -> List[Dict[str, Any]]:
+    if drop_partial_first:
+        nl = chunk.find(b"\n")
+        if nl != -1:
+            chunk = chunk[nl + 1 :]
+        else:
+            return []
+    text = chunk.decode("utf-8", errors="ignore")
+    entries: List[Dict[str, Any]] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            entries.append(obj)
+    return entries
+
+
 def read_transcript_tail_entries(
     transcript_path: str, tail_bytes: int = 262144
 ) -> List[Dict[str, Any]]:
@@ -94,49 +116,62 @@ def read_transcript_tail_entries(
         size = p.stat().st_size
         if size <= 0:
             return []
+        drop_partial = size > tail_bytes
         with p.open("rb") as f:
-            if size > tail_bytes:
+            if drop_partial:
                 f.seek(size - tail_bytes)
             chunk = f.read()
-        text = chunk.decode("utf-8", errors="ignore")
-        entries: List[Dict[str, Any]] = []
-        for raw_line in text.splitlines():
-            line = raw_line.strip()
-            if not line or not line.startswith("{"):
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            if isinstance(obj, dict):
-                entries.append(obj)
-        return entries
+        return _parse_json_entries(chunk, drop_partial_first=drop_partial)
     except Exception:
         return []
 
 
+def _extract_step_index(entry: Dict[str, Any]) -> Optional[int]:
+    step_val = entry.get("step_index")
+    try:
+        return int(step_val) if step_val is not None else None
+    except Exception:
+        return None
+
+
 def get_current_turn_entries(
     transcript_path: str,
+    max_scan_bytes: int = 16 * 1024 * 1024,
 ) -> Tuple[Optional[int], List[Dict[str, Any]]]:
-    entries = read_transcript_tail_entries(transcript_path)
-    if not entries:
+    if not transcript_path:
         return None, []
-
-    last_explicit_idx: Optional[int] = None
-    last_any_user_idx: Optional[int] = None
-    for idx, obj in enumerate(entries):
-        if obj.get("type") == "USER_INPUT":
-            last_any_user_idx = idx
-            if obj.get("source") == "USER_EXPLICIT":
-                last_explicit_idx = idx
-
-    pivot = last_explicit_idx if last_explicit_idx is not None else last_any_user_idx
-    if pivot is None:
-        return None, entries
-
-    step_val = entries[pivot].get("step_index")
+    p = Path(transcript_path)
+    if not p.is_file():
+        return None, []
     try:
-        user_step = int(step_val) if step_val is not None else None
+        size = p.stat().st_size
+        if size <= 0:
+            return None, []
+
+        limit = min(size, max_scan_bytes)
+        window = min(262144, limit)
+        entries: List[Dict[str, Any]] = []
+
+        with p.open("rb") as f:
+            while True:
+                read_start = max(0, size - window)
+                f.seek(read_start)
+                chunk = f.read(size - read_start)
+                entries = _parse_json_entries(chunk, drop_partial_first=(read_start > 0))
+
+                for idx in range(len(entries) - 1, -1, -1):
+                    obj = entries[idx]
+                    if obj.get("type") == "USER_INPUT" and obj.get("source") == "USER_EXPLICIT":
+                        return _extract_step_index(obj), entries[idx + 1 :]
+
+                if read_start == 0 or window >= limit:
+                    break
+                window = min(window * 2, limit)
+
+        for idx in range(len(entries) - 1, -1, -1):
+            if entries[idx].get("type") == "USER_INPUT":
+                return _extract_step_index(entries[idx]), entries[idx + 1 :]
+
+        return None, entries
     except Exception:
-        user_step = None
-    return user_step, entries[pivot + 1 :]
+        return None, []

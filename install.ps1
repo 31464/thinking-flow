@@ -2,11 +2,32 @@ $ErrorActionPreference = 'Stop'
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Src = Join-Path $ScriptDir '.agents\plugins\thinking-flow'
-$Dest = Join-Path $env:USERPROFILE '.gemini\config\plugins\thinking-flow'
+$ConfigDir = Join-Path $env:USERPROFILE '.gemini\config'
+$Dest = Join-Path $ConfigDir 'plugins\thinking-flow'
 $PyExe = Join-Path $Dest 'runtime\python\python.exe'
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 if (-not (Test-Path $Src)) {
     throw "Plugin source not found at $Src"
+}
+
+if (-not (Test-Path $ConfigDir)) {
+    New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
+}
+
+# Sync global GEMINI.md (single source of truth for Thinking Flow v5 kernel)
+$GeminiSrc = Join-Path $ScriptDir 'GEMINI.md'
+$GeminiDest = Join-Path $ConfigDir 'GEMINI.md'
+if (Test-Path $GeminiSrc) {
+    $SrcText = [System.IO.File]::ReadAllText($GeminiSrc, $Utf8NoBom).Replace("`r`n", "`n")
+    if (Test-Path $GeminiDest) {
+        $DstText = [System.IO.File]::ReadAllText($GeminiDest, $Utf8NoBom).Replace("`r`n", "`n")
+        if ($DstText -ne $SrcText) {
+            Copy-Item -Path $GeminiDest -Destination ($GeminiDest + '.bak') -Force
+        }
+    }
+    [System.IO.File]::WriteAllText($GeminiDest, $SrcText, $Utf8NoBom)
+    Write-Host "Synced global GEMINI.md to: $GeminiDest"
 }
 
 if (-not (Test-Path $Dest)) {
@@ -18,13 +39,13 @@ Get-ChildItem -Path $Dest -Force | Where-Object { $_.Name -ne 'runtime' } | ForE
     Remove-Item -Path $_.FullName -Recurse -Force
 }
 
-# Copy Thinking Flow v4 plugin files
+# Copy Thinking Flow v5 plugin files
 Get-ChildItem -Path $Src -Force | ForEach-Object {
     $target = Join-Path $Dest $_.Name
     Copy-Item -Path $_.FullName -Destination $target -Recurse -Force
 }
 
-# Write Windows hooks.json with zero-PreToolUse PreInvocation + single-shot Stop hook
+# Write Windows hooks.json (plugin-only, never duplicate in ~/.gemini/config/hooks.json)
 $HooksJson = @'
 {
   "thinking-flow": {
@@ -48,16 +69,15 @@ $HooksJson = @'
 '@
 
 $HooksPath = Join-Path $Dest 'hooks.json'
-$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText($HooksPath, $HooksJson.TrimStart() + "`n", $Utf8NoBom)
+[System.IO.File]::WriteAllText($HooksPath, $HooksJson.TrimStart().Replace("`r`n", "`n") + "`n", $Utf8NoBom)
 
-Write-Host "Installed thinking-flow v4 plugin to: $Dest"
+Write-Host "Installed thinking-flow v5 plugin to: $Dest"
 
 if (-not (Test-Path $PyExe)) {
     throw "Bundled Python runtime not found at $PyExe"
 }
 
-Write-Host "Running v4 verification tests with bundled Python..."
+Write-Host "Running v5 verification tests with bundled Python..."
 & $PyExe -X utf8 (Join-Path $Dest 'tests\run_tests.py')
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

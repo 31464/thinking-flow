@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-bootstrapper for Thinking Flow v4 on Linux / cloud VMs (stdlib only).
+"""Self-bootstrapper for Thinking Flow v5 on Linux / cloud VMs (stdlib only).
 
 Works in either layout:
 - Layout A: <plugin_root>/scripts/bootstrap_cloud.py
@@ -38,11 +38,8 @@ LINUX_HOOKS = {
 FALLBACK_PLUGIN_JSON = {
     "name": "thinking-flow",
     "displayName": "Thinking Flow",
-    "version": "4.0.0",
-    "description": (
-        "通用四步思维流与落地链独立盲审协议（文本与代码固定 Gemini Helium (XHigh) 盲审，"
-        "可视成品实测验收），配套不拦写代码的 PreInvocation 轻唤醒/文风检查与 Stop 单次防跳盲审兜底。"
-    ),
+    "version": "5.0.0",
+    "description": "快慢自适应思维内核（常驻 GEMINI.md，本地与云端第 0 秒同步），配套零误伤双轻钩子（PreInvocation 文风纠偏与显式强锁 + Stop 单次后置盲审兜底）。",
     "author": {"name": "31464"},
     "repository": "https://github.com/31464/thinking-flow",
 }
@@ -100,7 +97,7 @@ def _copy_gemini_md(src: Path, dst: Path) -> Dict[str, Optional[str]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Bootstrap Thinking Flow v4 plugin for Linux/cloud environments."
+        description="Bootstrap Thinking Flow v5 plugin for Linux/cloud environments."
     )
     parser.add_argument(
         "--dest",
