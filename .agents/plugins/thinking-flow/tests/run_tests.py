@@ -344,6 +344,57 @@ def test_pre_invocation_hook_e2e() -> list[float]:
         saved_after = json.loads(state_file.read_text(encoding="utf-8"))
         assert saved_after.get("flow_turn_step") is None, f"Expected cleared flow_turn_step, got: {saved_after}"
         print(f"  [PASS] pre_negated_not_activated_and_cleared ({ms:.1f}ms)")
+
+        # 8. URL and file path containing /thinking-flow -> NOT activated, emits {}
+        url_input = "git clone https://github.com/31464/thinking-flow.git && ls ~/.gemini/skills/thinking-flow/SKILL.md"
+        entries.append(
+            {
+                "step_index": 14,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": url_input,
+            }
+        )
+        write_jsonl(tp, entries)
+        out_url, ms = run_hook(
+            "pre_invocation_hook.py",
+            {
+                "conversationId": "v4_pre",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": url_input,
+                "invocationNum": 0,
+            },
+        )
+        latencies.append(ms)
+        assert out_url == {}, f"Expected {{}} on URL/path mentioning /thinking-flow, got: {out_url}"
+        print(f"  [PASS] pre_url_and_path_not_activated ({ms:.1f}ms)")
+
+        # 9. Standalone /thinking-flow slash command -> activated
+        slash_input = "/thinking-flow 帮我分析这个方案"
+        entries.append(
+            {
+                "step_index": 15,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "content": slash_input,
+            }
+        )
+        write_jsonl(tp, entries)
+        out_slash, ms = run_hook(
+            "pre_invocation_hook.py",
+            {
+                "conversationId": "v4_pre",
+                "artifactDirectoryPath": str(tmp),
+                "transcriptPath": str(tp),
+                "lastUserInput": slash_input,
+                "invocationNum": 0,
+            },
+        )
+        latencies.append(ms)
+        msg_slash = out_slash.get("injectSteps", [{}])[0].get("systemMessage", {}).get("systemMessage", "")
+        assert "[思维流已唤醒]" in msg_slash, f"Expected [思维流已唤醒] on slash command, got: {out_slash}"
+        print(f"  [PASS] pre_slash_command_activated ({ms:.1f}ms)")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return latencies
@@ -664,7 +715,7 @@ def main() -> None:
     pre_avg, pre_max = sum(pre_lat) / len(pre_lat), max(pre_lat)
     stop_avg, stop_max = sum(stop_lat) / len(stop_lat), max(stop_lat)
     print(
-        f"\nALL 31 CHECKS PASSED | pre avg={pre_avg:.1f}ms max={pre_max:.1f}ms"
+        f"\nALL 33 CHECKS PASSED | pre avg={pre_avg:.1f}ms max={pre_max:.1f}ms"
         f" | stop avg={stop_avg:.1f}ms max={stop_max:.1f}ms"
     )
 

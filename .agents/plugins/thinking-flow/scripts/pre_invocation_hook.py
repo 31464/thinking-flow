@@ -35,7 +35,7 @@ ESCAPE_PATTERNS = (
 )
 
 ACTIVATE_RE = re.compile(
-    r"(?:^|[\s，,。！!；;：:])(?:走|用|按|开启|启动|跑|来一?遍)\s*(?:思维流|thinking-flow)|/thinking-flow",
+    r"(?:^|[\s，,。！!；;：:])(?:(?:走|用|按|开启|启动|跑|来一?遍)\s*(?:思维流|thinking-flow)|/thinking-flow(?=$|[\s，,。！!；;：:]))",
     re.IGNORECASE,
 )
 
