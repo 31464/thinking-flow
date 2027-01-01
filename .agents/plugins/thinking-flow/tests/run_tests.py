@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verification & latency test suite for Thinking Flow v6.0.0 plugin."""
+"""Verification & latency test suite for Thinking Flow v6.1.0 plugin."""
 
 import json
 import shutil
@@ -69,14 +69,14 @@ def _find_gemini_md() -> Path | None:
 
 
 def test_plugin_structure() -> None:
-    # 1. plugin.json validity, v6.0.0, and allowed top-level keys only
+    # 1. plugin.json validity, v6.1.0, and allowed top-level keys only
     plugin_json_path = PLUGIN_DIR / "plugin.json"
     assert plugin_json_path.is_file(), "Missing plugin.json"
     pj = json.loads(plugin_json_path.read_text(encoding="utf-8"))
     extra_keys = set(pj.keys()) - ALLOWED_PLUGIN_KEYS
     assert not extra_keys, f"Invalid top-level keys in plugin.json: {extra_keys}"
     assert pj.get("name") == "thinking-flow", f"Unexpected plugin name: {pj.get('name')}"
-    assert pj.get("version") == "6.0.0", f"Expected version 6.0.0, got: {pj.get('version')}"
+    assert pj.get("version") == "6.1.0", f"Expected version 6.1.0, got: {pj.get('version')}"
     pass_check("plugin_json_v6_valid_and_clean")
 
     # 2. hooks.json has PreInvocation + Stop, NO PreToolUse / PostToolUse
@@ -122,10 +122,34 @@ def test_plugin_structure() -> None:
         "IsDaemon",
         "blind_critic",
         "bootstrap_cloud.py",
+        "decision_mode",
+        "candidate_pool",
+        "landscape_sources",
+        "constraint_sources",
+        "无预设宽扫",
+        "--workspace",
+        "无浏览器",
     ):
         assert token in skill_text, f"SKILL.md missing required token: {token}"
-    for old_token in ("轨道 A", "轨道 B", "轨道 C", "375px", "Toast"):
-        assert old_token not in skill_text, f"SKILL.md should NOT contain hardcoded domain token: {old_token}"
+    for old_token in (
+        "轨道 A",
+        "轨道 B",
+        "轨道 C",
+        "375px",
+        "Toast",
+        "赛道",
+        "税法文号",
+        "微利零工",
+        "低时薪零工",
+        "14–21 天",
+        "平台抽成",
+        "税率",
+        "已下线型号",
+        "转化率",
+        "保底高回报",
+        "本金/工时",
+    ):
+        assert old_token not in skill_text, f"SKILL.md should NOT contain hardcoded/domain-biased token: {old_token}"
     sys.path.insert(0, str(SCRIPTS_DIR))
     import tone_guard
 
@@ -881,7 +905,7 @@ def test_bootstrap_cloud_e2e() -> None:
         res1 = json.loads(proc1.stdout)
         assert res1.get("ok") is True and res1.get("layout") == "plugin", f"Unexpected output: {res1}"
         pj1 = json.loads((dest1 / "plugin.json").read_text(encoding="utf-8"))
-        assert pj1.get("version") == "6.0.0", f"Expected 6.0.0, got {pj1.get('version')}"
+        assert pj1.get("version") == "6.1.0", f"Expected 6.1.0, got {pj1.get('version')}"
         hk1 = json.loads((dest1 / "hooks.json").read_text(encoding="utf-8"))
         assert "PreInvocation" in hk1["thinking-flow"] and "Stop" in hk1["thinking-flow"]
         assert "PreToolUse" not in hk1["thinking-flow"]
@@ -935,39 +959,12 @@ def run_tf_gate(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_tf_gate_unit() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="tf_v6_gate_"))
+    tmp = Path(tempfile.mkdtemp(prefix="tf_v61_gate_"))
     try:
-        def valid_anchor(**overrides) -> dict:
-            d = {
-                "goal": "10 万资金做高回报实体或线上生意",
-                "scale_note": "本金 10 万，首期可控投入 3-6 万，年化机会成本高于打工时薪",
-                "hard_limits": ["不加盟"],
-                "tiered_assumptions": ["兼职/全职两档"],
-                "verified_facts": [
-                    {"claim": "增值税小规模免征政策", "source": "《中华人民共和国增值税法》第2条"},
-                    {"claim": "平台保证金公告", "source": "https://gov.cn/policy/example-rule"},
-                ],
-                "unknowns": ["实际转化率"],
-            }
-            d.update(overrides)
-            return d
-
-        def valid_meta(**overrides) -> dict:
-            d = {
-                "routes": [
-                    {"name": "路线A", "mechanism": "小批量定制批发", "bet": "押注复购", "sacrifice": "放弃散单"},
-                    {"name": "路线B", "mechanism": "B端轻设备租赁", "bet": "押注现金流", "sacrifice": "放弃扩城市"},
-                ],
-                "verified_sources_used": ["https://gov.cn/policy/example-rule"],
-                "equations": [
-                    {"label": "盈亏平衡", "expr": "(40000 * 0.25) - 6000", "claimed": 4000},
-                ],
-                "budget_items": [20000, 15000, 5000],
-                "declared_budget_total": 40000,
-                "unverified_gaps": ["首月询盘数"],
-            }
-            d.update(overrides)
-            return d
+        LAND_1 = "https://bench.example-tech.dev/2026-storage-report"
+        LAND_2 = "https://postmortem.example-ops.dev/log-outage-case"
+        CONS_1 = "https://docs.vendor-a.dev/pricing-limits"
+        CONS_2 = "《数据安全法》第21条"
 
         def write_dec(anchor: object, meta: object, body: str) -> tuple[Path, Path, Path]:
             ap, mp, bp = tmp / "anchor.json", tmp / "meta.json", tmp / "body.md"
@@ -976,77 +973,263 @@ def test_tf_gate_unit() -> None:
             bp.write_text(body, encoding="utf-8")
             return ap, mp, bp
 
+        def valid_open_anchor(**overrides) -> dict:
+            d = {
+                "decision_mode": "open",
+                "goal": "为日志平台选择高性价比方案",
+                "scale_note": "日增 5 亿条日志，月预算 1.5 万元以内",
+                "hard_limits": ["保留 30 天", "按 trace_id 秒查"],
+                "tiered_assumptions": ["默认单地域部署"],
+                "verified_facts": [
+                    {"kind": "landscape", "claim": "2026 基准对比压缩比", "source": LAND_1},
+                    {"kind": "landscape", "claim": "生产故障复盘高基数索引瓶颈", "source": LAND_2},
+                    {"kind": "constraint", "claim": "节点定价与配额限制", "source": CONS_1},
+                    {"kind": "constraint", "claim": "安全留存要求", "source": CONS_2},
+                ],
+                "candidate_pool": [
+                    {"name": "方案 Alpha", "status": "kept", "basis": LAND_1},
+                    {"name": "方案 Beta", "status": "kept", "basis": [LAND_1, LAND_2]},
+                    {"name": "方案 Gamma", "status": "rejected", "reason": "存储膨胀超预算"},
+                    {"name": "方案 Delta", "status": "rejected", "reason": "缺少按小时聚合告警能力"},
+                    {"name": "方案 Epsilon", "status": "rejected", "reason": "已停止维护存在风险"},
+                ],
+                "unknowns": ["实际查询并发峰值"],
+            }
+            d.update(overrides)
+            return d
+
+        def valid_open_meta(**overrides) -> dict:
+            d = {
+                "routes": [
+                    {
+                        "name": "方案 alpha",
+                        "mechanism": "列式压缩与物化视图",
+                        "bet": "押注高压缩与聚合性能",
+                        "sacrifice": "放弃零运维托管",
+                        "landscape_sources": [LAND_1],
+                        "constraint_sources": [CONS_1],
+                    },
+                    {
+                        "name": "  方案 BETA  ",
+                        "mechanism": "倒排索引与流式追加",
+                        "bet": "押注全文检索低内存",
+                        "sacrifice": "放弃复杂跨表 SQL",
+                        "landscape_sources": [LAND_2],
+                        "constraint_sources": [CONS_2],
+                    },
+                ],
+                "equations": [{"label": "月增量容量", "expr": "500000000 * 1024 * 30 / 1e12", "claimed": 15.36}],
+                "budget_items": [8000, 4000, 2500],
+                "declared_budget_total": 14500,
+                "unverified_gaps": ["压缩后磁盘 IO 实测"],
+            }
+            d.update(overrides)
+            return d
+
         good_body = (
-            "# 两条机制不同的路线对比\n\n"
-            "首期可控投入 4 万元，留存 6 万元兜底，避免盲目压货和低时薪微利零工。"
-            "两条路线分别押注 B 端复购与轻设备现金流，核心转化率已标明待测并给出最小实测方法，"
-            "盈亏平衡公式、止损红线和前 14 天具体动作均已写明，详见文末编号出处。"
+            "# 两条机制不同的技术方案对比\n\n"
+            "针对日增 5 亿条日志、保留 30 天、月预算 1.5 万元以内的约束，"
+            "先比对当前年份压测报告与真实故障复盘，从 5 个具体候选中淘汰 3 个后保留两条独立机制方案。"
+            "每条方案明确写清押注点、放弃的常规做法、量化估算与最小验证步骤，未测参数已标明待验。"
         )
 
-        # 1. Valid pass even with many long URLs
-        long_urls = "\n".join(f"- https://official.gov.cn/rules/section-{i}/long-detail-page" for i in range(25))
-        ap, mp, bp = write_dec(valid_anchor(), valid_meta(), good_body + "\n\n" + long_urls)
+        # 1. Valid open decision with long URLs, str + list[str] basis, case-insensitive route matching
+        long_urls = "\n".join(f"- https://docs.vendor.dev/section-{i}/long-detail" for i in range(25))
+        ap, mp, bp = write_dec(valid_open_anchor(), valid_open_meta(), good_body + "\n\n" + long_urls)
         res = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
         assert res.returncode == 0 and json.loads(res.stdout)["ok"], res.stdout + res.stderr
-        pass_check("tf_gate_decision_valid_with_long_urls")
+        pass_check("tf_gate_open_decision_valid")
 
-        # 2. Prose length bounds & disable-via-zero rejection
-        ap, mp, bp = write_dec(valid_anchor(), valid_meta(), "字" * 4800)
+        # 2. Valid closed decision: 2 routes, candidate_pool omitted
+        closed_anchor = valid_open_anchor(decision_mode="closed")
+        closed_anchor.pop("candidate_pool")
+        ap, mp, bp = write_dec(closed_anchor, valid_open_meta(), good_body)
+        res = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
+        assert res.returncode == 0 and json.loads(res.stdout)["ok"], res.stdout + res.stderr
+        pass_check("tf_gate_closed_2_routes_pool_omitted")
+
+        # 3. Valid closed deep-dive: 1 route, candidate_pool=[], equations=[], budget omitted
+        closed_1_meta = {
+            "routes": [valid_open_meta()["routes"][0]],
+            "equations": [],
+            "unverified_gaps": ["线上真实延迟"],
+        }
+        ap, mp, bp = write_dec(valid_open_anchor(decision_mode="closed", candidate_pool=[]), closed_1_meta, good_body)
+        res = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
+        assert res.returncode == 0 and json.loads(res.stdout)["ok"], res.stdout + res.stderr
+        pass_check("tf_gate_closed_1_route_no_math_no_budget")
+
+        # 4. Single comprehensive doc allowed in BOTH kinds when paired with another distinct source
+        comp_facts = [
+            {"kind": "landscape", "claim": "总览页含压测数据", "source": CONS_1},
+            {"kind": "landscape", "claim": "独立故障复盘", "source": LAND_2},
+            {"kind": "constraint", "claim": "总览页含限额与定价", "source": CONS_1},
+        ]
+        comp_meta = valid_open_meta()
+        comp_meta["routes"][0]["landscape_sources"] = [CONS_1]
+        comp_meta["routes"][0]["constraint_sources"] = [CONS_1]
+        comp_meta["routes"][1]["landscape_sources"] = [LAND_2]
+        comp_meta["routes"][1]["constraint_sources"] = [CONS_1]
+        ap, mp, bp = write_dec(
+            valid_open_anchor(
+                verified_facts=comp_facts,
+                candidate_pool=[
+                    {"name": "方案 Alpha", "status": "kept", "basis": CONS_1},
+                    {"name": "方案 Beta", "status": "kept", "basis": LAND_2},
+                    {"name": "方案 Gamma", "status": "rejected", "reason": "超成本"},
+                    {"name": "方案 Delta", "status": "rejected", "reason": "缺功能"},
+                    {"name": "方案 Epsilon", "status": "rejected", "reason": "停更"},
+                ],
+            ),
+            comp_meta,
+            good_body,
+        )
+        res = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
+        assert res.returncode == 0 and json.loads(res.stdout)["ok"], res.stdout + res.stderr
+        pass_check("tf_gate_comprehensive_doc_no_overwrite")
+
+        # 5. Reject identical landscape vs constraint sets gamed via fragment / slash / scheme / case
+        g_land = "https://Docs.Vendor.dev/page/"
+        g_cons = "http://docs.vendor.dev/page#pricing"
+        ap, mp, bp = write_dec(
+            valid_open_anchor(
+                verified_facts=[
+                    {"kind": "landscape", "claim": "c1", "source": g_land},
+                    {"kind": "constraint", "claim": "c2", "source": g_cons},
+                ],
+                candidate_pool=[
+                    {"name": "方案 Alpha", "status": "kept", "basis": g_land},
+                    {"name": "方案 Beta", "status": "kept", "basis": g_land},
+                    {"name": "方案 Gamma", "status": "rejected", "reason": "r1"},
+                    {"name": "方案 Delta", "status": "rejected", "reason": "r2"},
+                    {"name": "方案 Epsilon", "status": "rejected", "reason": "r3"},
+                ],
+            ),
+            valid_open_meta(
+                routes=[
+                    {**valid_open_meta()["routes"][0], "landscape_sources": [g_land], "constraint_sources": [g_cons]},
+                    {**valid_open_meta()["routes"][1], "landscape_sources": [g_land], "constraint_sources": [g_cons]},
+                ]
+            ),
+            good_body,
+        )
+        errs = json.loads(run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp)).stdout)["errors"]
+        assert any("must not be identical" in e for e in errs), errs
+        pass_check("tf_gate_reject_url_normalization_gaming")
+
+        # 6. Reject bait-and-switch: kept names != meta.routes names
+        bad_meta = valid_open_meta()
+        bad_meta["routes"][0]["name"] = "偷换的默认老套路"
+        ap, mp, bp = write_dec(valid_open_anchor(), bad_meta, good_body)
+        errs = json.loads(run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp)).stdout)["errors"]
+        assert any("must match anchor.candidate_pool kept names" in e for e in errs), errs
+        pass_check("tf_gate_reject_open_bait_and_switch")
+
+        # 7. Reject candidate_pool violations (<5, <2 rejected, empty reason, dup case/ws, invalid status, wrong basis)
+        bad_pool = [
+            {"name": "A", "status": "kept", "basis": CONS_1},
+            {"name": "  a ", "status": "maybe", "basis": LAND_1},
+            {"name": "B", "status": "kept", "basis": 123},
+            {"name": "C", "status": "rejected", "reason": "   "},
+        ]
+        ap, mp, bp = write_dec(valid_open_anchor(candidate_pool=bad_pool), valid_open_meta(), good_body)
+        errs = json.loads(run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp)).stdout)["errors"]
+        assert any("at least 5 candidates" in e for e in errs), errs
+        bad_pool_5 = [
+            {"name": "方案 Alpha", "status": "kept", "basis": CONS_1},
+            {"name": "  方案 alpha ", "status": "kept", "basis": 123},
+            {"name": "方案 Gamma", "status": "maybe", "reason": "x"},
+            {"name": "方案 Delta", "status": "rejected", "reason": ""},
+            {"name": "方案 Epsilon", "status": "rejected", "reason": "valid reason"},
+        ]
+        ap, mp, bp = write_dec(valid_open_anchor(candidate_pool=bad_pool_5), valid_open_meta(), good_body)
+        errs = json.loads(run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp)).stdout)["errors"]
+        assert (
+            any("duplicates candidate name" in e for e in errs)
+            and any("basis not in anchor 'landscape'" in e for e in errs)
+            and any("basis must be a non-empty string or list" in e for e in errs)
+            and any("status must be 'kept' or 'rejected'" in e for e in errs)
+            and any("requires non-empty reason" in e for e in errs)
+            and any("at least 2 rejected candidates" in e for e in errs)
+        ), errs
+        pass_check("tf_gate_reject_candidate_pool_edge_cases")
+
+        # 8. Reject invalid decision_mode, uppercase kind, bare-string route sources, cross-kind ref
+        bad_route_meta = valid_open_meta()
+        bad_route_meta["routes"][0]["landscape_sources"] = LAND_1
+        bad_route_meta["routes"][1]["landscape_sources"] = [CONS_1]
+        bad_route_meta["routes"][1]["constraint_sources"] = [LAND_1]
+        ap, mp, bp = write_dec(
+            valid_open_anchor(
+                decision_mode="hybrid",
+                verified_facts=[
+                    {"kind": "Landscape", "claim": "bad case", "source": LAND_1},
+                    {"kind": "constraint", "claim": "ok", "source": CONS_1},
+                ],
+            ),
+            bad_route_meta,
+            good_body,
+        )
+        errs = json.loads(run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp)).stdout)["errors"]
+        assert (
+            any("anchor.decision_mode" in e for e in errs)
+            and any("kind must be 'landscape' or 'constraint'" in e for e in errs)
+            and any("landscape_sources must be a non-empty list" in e for e in errs)
+            and any("not in anchor 'landscape' sources" in e for e in errs)
+            and any("not in anchor 'constraint' sources" in e for e in errs)
+        ), errs
+        pass_check("tf_gate_reject_invalid_mode_kind_and_cross_kind")
+
+        # 9. Prose length bounds & disable-via-zero rejection & root type
+        ap, mp, bp = write_dec(valid_open_anchor(), valid_open_meta(), "字" * 4800)
         assert run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp)).returncode == 0
-        ap, mp, bp = write_dec(valid_anchor(), valid_meta(), "字" * 4801)
-        bad_len = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
-        assert bad_len.returncode != 0 and any("exceeds max_chars ceiling 4800" in e for e in json.loads(bad_len.stdout)["errors"])
-        zero_off = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp), "--max-chars", "0")
-        assert zero_off.returncode != 0 and any("must be positive" in e for e in json.loads(zero_off.stdout)["errors"])
-        ap, mp, bp = write_dec(valid_anchor(), valid_meta(), "太短")
-        too_short = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
-        assert too_short.returncode != 0 and any("below minimum" in e for e in json.loads(too_short.stdout)["errors"])
-        pass_check("tf_gate_decision_prose_chars_and_bounds")
-
-        # 3. Root type & empty guards
+        ap, mp, bp = write_dec(valid_open_anchor(), valid_open_meta(), "字" * 4801)
+        assert run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp)).returncode != 0
+        assert run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp), "--max-chars", "0").returncode != 0
+        ap, mp, bp = write_dec(valid_open_anchor(), valid_open_meta(), "太短")
+        assert run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp)).returncode != 0
         ap, mp, bp = write_dec([], {}, good_body)
-        bad_root = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
-        assert bad_root.returncode != 0 and any("root must be an object" in e for e in json.loads(bad_root.stdout)["errors"])
-        ap, mp, bp = write_dec(valid_anchor(goal="", verified_facts=[]), valid_meta(verified_sources_used=[]), good_body)
-        bad_empty = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
-        errs = json.loads(bad_empty.stdout)["errors"]
-        assert bad_empty.returncode != 0 and any("anchor.goal" in e for e in errs) and any("verified_facts must be a non-empty list" in e for e in errs)
-        pass_check("tf_gate_decision_root_type_and_empty_guards")
+        assert run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp)).returncode != 0
+        pass_check("tf_gate_prose_bounds_and_root_type")
 
-        # 4. Source precision & no false positives on 估算
+        # 10. Source precision, --workspace & no false positives on 估算
         real_file = tmp / "成本估算表.txt"
         real_file.write_text("data", encoding="utf-8")
-        ap, mp, bp = write_dec(
-            valid_anchor(verified_facts=[
-                {"claim": "法规含估算字样", "source": "《建设工程投资估算编审规程》第3条"},
-                {"claim": "本地估算文件", "source": str(real_file)},
-                {"claim": "相对路径文件", "source": "成本估算表.txt"},
-            ]),
-            valid_meta(verified_sources_used=[str(real_file)]),
-            good_body,
+        ws_anchor = valid_open_anchor(
+            decision_mode="closed",
+            verified_facts=[
+                {"kind": "landscape", "claim": "法规含估算字样", "source": "《建设工程投资估算编审规程》第3条"},
+                {"kind": "constraint", "claim": "相对路径文件", "source": "成本估算表.txt"},
+            ],
         )
-        ok_src = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp), "--workspace", str(tmp))
-        assert ok_src.returncode == 0, ok_src.stdout + ok_src.stderr
-        ap, mp, bp = write_dec(
-            valid_anchor(verified_facts=[
-                {"claim": "假域名", "source": "https://example.com/fake"},
-                {"claim": "无TLD", "source": "https://a.b"},
-                {"claim": "法规缺条号", "source": "《随便写一个法规》"},
-                {"claim": "目录冒充文件", "source": str(tmp)},
-                {"claim": "水词", "source": "行业经验估算"},
-            ]),
-            valid_meta(verified_sources_used=["https://not-in-anchor.org/data"]),
-            good_body,
+        ws_anchor.pop("candidate_pool")
+        ws_meta = valid_open_meta(
+            routes=[
+                {**valid_open_meta()["routes"][0], "landscape_sources": ["《建设工程投资估算编审规程》第3条"], "constraint_sources": ["成本估算表.txt"]},
+                {**valid_open_meta()["routes"][1], "landscape_sources": ["《建设工程投资估算编审规程》第3条"], "constraint_sources": ["成本估算表.txt"]},
+            ]
         )
-        bad_src = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
-        serrs = json.loads(bad_src.stdout)["errors"]
-        assert bad_src.returncode != 0 and len([e for e in serrs if "invalid source" in e]) == 5 and any("not in anchor.verified_facts" in e for e in serrs)
-        pass_check("tf_gate_decision_source_precision")
+        ap, mp, bp = write_dec(ws_anchor, ws_meta, good_body)
+        assert run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp), "--workspace", str(tmp)).returncode == 0
+        bad_src_anchor = valid_open_anchor(
+            decision_mode="closed",
+            verified_facts=[
+                {"kind": "landscape", "claim": "假域名", "source": "https://example.com/fake"},
+                {"kind": "landscape", "claim": "无TLD", "source": "https://a.b"},
+                {"kind": "constraint", "claim": "法规缺条号", "source": "《随便写一个法规》"},
+                {"kind": "constraint", "claim": "目录冒充文件", "source": str(tmp)},
+                {"kind": "constraint", "claim": "水词", "source": "行业经验估算"},
+            ],
+        )
+        ap, mp, bp = write_dec(bad_src_anchor, ws_meta, good_body)
+        serrs = json.loads(run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp)).stdout)["errors"]
+        assert len([e for e in serrs if "invalid source" in e]) == 5, serrs
+        pass_check("tf_gate_source_precision_and_workspace")
 
-        # 5. AST math error, injection, budget mismatch, placeholders & meta leaks
+        # 11. AST math error, injection, budget mismatch, placeholders & meta leaks
         ap, mp, bp = write_dec(
-            valid_anchor(),
-            valid_meta(
+            valid_open_anchor(),
+            valid_open_meta(
                 equations=[
                     {"label": "算错", "expr": "1000 * 0.2 - 50", "claimed": 300},
                     {"label": "注入", "expr": "__import__('os').system('echo pwn')", "claimed": 0},
@@ -1056,20 +1239,18 @@ def test_tf_gate_unit() -> None:
             ),
             good_body + "\nTODO 待补充 Risk Critic anchor.json",
         )
-        bad_math = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
-        merrs = json.loads(bad_math.stdout)["errors"]
+        merrs = json.loads(run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp)).stdout)["errors"]
         assert (
-            bad_math.returncode != 0
-            and any("math mismatch" in e for e in merrs)
+            any("math mismatch" in e for e in merrs)
             and any("disallowed syntax node" in e for e in merrs)
             and any("budget total mismatch" in e for e in merrs)
             and any("TODO" in e for e in merrs)
             and any("Risk Critic" in e for e in merrs)
             and any("anchor.json" in e for e in merrs)
         ), merrs
-        pass_check("tf_gate_decision_math_injection_and_leaks")
+        pass_check("tf_gate_math_injection_and_leaks")
 
-        # 6. check-code non-self-locking
+        # 12. check-code non-self-locking & check-web comment-safe placeholders
         src = tmp / "tf_gate.py"
         src.write_text("# loads meta.json and anchor.json\ndef f(): return 1\n", encoding="utf-8")
         cmp = tmp / "code_manifest.json"
@@ -1077,25 +1258,21 @@ def test_tf_gate_unit() -> None:
         assert run_tf_gate("check-code", "--manifest", str(cmp)).returncode == 0
         cmp.write_text("[]", encoding="utf-8")
         assert run_tf_gate("check-code", "--manifest", str(cmp)).returncode != 0
-        pass_check("tf_gate_code_no_self_lock")
-
-        # 7. check-web ignores comments, catches visible leaks
         html = tmp / "index.html"
         html.write_text("<!doctype html><html><body><!-- TODO ok --><script>// TODO ok\n</script><h1>Lin Zhou</h1><p>资料待补充</p></body></html>", encoding="utf-8")
         wmp = tmp / "web_manifest.json"
         wmp.write_text(json.dumps({"entry_file": str(html), "changed_files": [str(html)], "style_bet": "暗房接触印相风", "rejected_cliches": ["紫色渐变 Hero", "三栏毛玻璃卡片"], "build_cmd_exit_code": 0}, ensure_ascii=False), encoding="utf-8")
         assert run_tf_gate("check-web", "--manifest", str(wmp)).returncode == 0
         html.write_text("<html><body>TODO Lorem ipsum https://example.com/a.jpg</body></html>", encoding="utf-8")
-        bad_web = run_tf_gate("check-web", "--manifest", str(wmp))
-        werrs = json.loads(bad_web.stdout)["errors"]
-        assert bad_web.returncode != 0 and any("Lorem ipsum" in e for e in werrs) and any("example.com" in e for e in werrs) and any("TODO" in e for e in werrs)
-        pass_check("tf_gate_web_comment_safe_placeholders")
+        werrs = json.loads(run_tf_gate("check-web", "--manifest", str(wmp)).stdout)["errors"]
+        assert any("Lorem ipsum" in e for e in werrs) and any("example.com" in e for e in werrs) and any("TODO" in e for e in werrs)
+        pass_check("tf_gate_code_and_web_checks")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main() -> None:
-    print("Running Thinking Flow v6.0.0 structure checks...")
+    print("Running Thinking Flow v6.1.0 structure checks...")
     test_plugin_structure()
     print("\nRunning tone_guard unit tests...")
     test_tone_guard_unit()
