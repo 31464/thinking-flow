@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Lightweight single-shot Stop hook for Thinking Flow v5.
-Prevents skipping isolated blind review / real-media verification ONLY when
+"""Lightweight single-shot Stop hook for Thinking Flow v6.0.0.
+Prevents skipping isolated review / real-media verification ONLY when
 the user explicitly locked thinking-flow in the current turn.
 Does NOT trigger on merely reading SKILL.md, file suffixes, or char counts.
 Enforces chronological ordering: invoke_subagent must occur AFTER the last
-non-maintenance deliverable write (send_message does not count as blind review).
+non-maintenance deliverable write (send_message does not count as review).
 """
 
 import json
@@ -38,9 +38,10 @@ PAUSE_TOOLS = {
 }
 
 CONTINUE_REASON = (
-    "[思维流盲审兜底] 本轮已显式强锁 thinking-flow 并产出实质成品，但最后一次写入/定稿后尚未调用独立盲审或真实介质实测（invoke_subagent）。"
-    "请按 GEMINI.md 补完隔离上下文盲审（文本/代码固定 Gemini Helium (XHigh) 按落地链走查，网页/界面起 127.0.0.1 本地 HTTP 服务用 browser 实测），"
-    "若有致命硬伤定点返工 1 轮后再交付。"
+    "[思维流评审兜底] 本轮已显式强锁 thinking-flow 并产出实质成品，但最后一次写入/定稿后尚未调用隔离评审或真实介质实测（invoke_subagent）。"
+    "请按 thinking-flow 的 SKILL.md 补完对应轨道评审（decision 并行 Risk+Value Critic，code 跑 Code Critic，"
+    "web 用宿主后台临时 127.0.0.1 服务调 browser 实测并审真图；模型固定 Gemini Helium (XHigh)），"
+    "若有致命硬伤定点返工 1 轮后再按 Decide 规则收口。"
 )
 
 

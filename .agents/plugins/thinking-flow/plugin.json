@@ -1,15 +1,15 @@
 {
   "name": "thinking-flow",
   "displayName": "Thinking Flow",
-  "version": "5.1.0",
-  "description": "快慢自适应思维内核（常驻 GEMINI.md，本地与云端第 0 秒同步），配套零误伤双轻钩子（PreInvocation 文风纠偏与显式强锁 + Stop 单次后置盲审兜底）。",
+  "version": "6.0.0",
+  "description": "极简路由常驻 GEMINI.md + 三轨轻量思维内核 SKILL.md + 确定性硬检 tf_gate.py + 并行隔离双审（Risk/Value、Code、浏览器实测+截图评审），配套零误伤双轻钩子。",
   "author": {
     "name": "31464"
   },
   "repository": "https://github.com/31464/thinking-flow",
   "suggestedPrompts": [
-    "/thinking-flow 帮我做一个有辨识度的独立开发者个人主页单文件 HTML",
-    "/thinking-flow 帮我拆解这个产品方向的硬前提和失败死因",
-    "/thinking-flow 帮我排查这个复杂 Bug 并做独立盲审"
+    "/thinking-flow 帮我做一个有辨识度的独立摄影师个人作品集单文件 HTML",
+    "/thinking-flow 我手里有 10 万现金，想认真找条能赚到钱的路子，直接给我方案",
+    "/thinking-flow 帮我排查这个跨文件复杂 Bug 并做独立审查"
   ]
 }

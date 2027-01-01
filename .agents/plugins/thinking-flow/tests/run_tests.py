@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verification & latency test suite for Thinking Flow v5 plugin."""
+"""Verification & latency test suite for Thinking Flow v6.0.0 plugin."""
 
 import json
 import shutil
@@ -69,15 +69,15 @@ def _find_gemini_md() -> Path | None:
 
 
 def test_plugin_structure() -> None:
-    # 1. plugin.json validity, v5.0.0, and allowed top-level keys only
+    # 1. plugin.json validity, v6.0.0, and allowed top-level keys only
     plugin_json_path = PLUGIN_DIR / "plugin.json"
     assert plugin_json_path.is_file(), "Missing plugin.json"
     pj = json.loads(plugin_json_path.read_text(encoding="utf-8"))
     extra_keys = set(pj.keys()) - ALLOWED_PLUGIN_KEYS
     assert not extra_keys, f"Invalid top-level keys in plugin.json: {extra_keys}"
     assert pj.get("name") == "thinking-flow", f"Unexpected plugin name: {pj.get('name')}"
-    assert pj.get("version") == "5.1.0", f"Expected version 5.1.0, got: {pj.get('version')}"
-    pass_check("plugin_json_v5_valid_and_clean")
+    assert pj.get("version") == "6.0.0", f"Expected version 6.0.0, got: {pj.get('version')}"
+    pass_check("plugin_json_v6_valid_and_clean")
 
     # 2. hooks.json has PreInvocation + Stop, NO PreToolUse / PostToolUse
     hooks_path = PLUGIN_DIR / "hooks.json"
@@ -103,7 +103,7 @@ def test_plugin_structure() -> None:
         assert not p.exists(), f"Obsolete file should be removed: {p}"
     pass_check("obsolete_files_removed")
 
-    # 4. SKILL.md exists and is the lean v5 explicit-lock entry
+    # 4. SKILL.md exists, is v6.0.0 three-track kernel, and passes tone_guard
     skill_path = PLUGIN_DIR / "skills" / "thinking-flow" / "SKILL.md"
     assert skill_path.is_file(), f"Missing SKILL.md at {skill_path}"
     skill_text = skill_path.read_text(encoding="utf-8")
@@ -112,36 +112,51 @@ def test_plugin_structure() -> None:
     for token in (
         "GEMINI.md",
         "/thinking-flow",
+        "decision",
+        "code",
+        "web",
+        "tf_gate.py",
         "Gemini Helium (XHigh)",
         "browser",
         "127.0.0.1",
+        "IsDaemon",
+        "blind_critic",
+        "bootstrap_cloud.py",
     ):
         assert token in skill_text, f"SKILL.md missing required token: {token}"
     for old_token in ("轨道 A", "轨道 B", "轨道 C", "375px", "Toast"):
         assert old_token not in skill_text, f"SKILL.md should NOT contain hardcoded domain token: {old_token}"
-    pass_check("skill_md_lean_v5_entry")
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    import tone_guard
 
-    # 5. GEMINI.md check (when present in installed or repo layout)
+    skill_slop = tone_guard.detect_ai_slop(skill_text)
+    assert not skill_slop, f"SKILL.md should have zero AI slop hits, got: {skill_slop}"
+    pass_check("skill_md_v6_three_track_clean")
+
+    # 4b. tf_gate.py exists
+    tf_gate_path = SCRIPTS_DIR / "tf_gate.py"
+    assert tf_gate_path.is_file(), f"Missing tf_gate.py at {tf_gate_path}"
+    pass_check("tf_gate_script_present")
+
+    # 5. GEMINI.md check (lean v6 routing kernel)
     gemini_path = _find_gemini_md()
     assert gemini_path is not None, f"GEMINI.md not found near {PLUGIN_DIR}"
     gemini_text = gemini_path.read_text(encoding="utf-8")
     for token in (
-        "【快慢自适应思维流】",
-        "自己扛起全套思考",
-        "禁反问甩锅",
-        "跨机制",
-        "127.0.0.1",
-        "Gemini Helium (XHigh)",
-        "最多 5 条",
+        "【流程路由】",
+        "默认快答",
+        "严禁读 `SKILL.md`",
+        "decision",
+        "code",
+        "web",
+        "thinking-flow",
     ):
         assert token in gemini_text, f"GEMINI.md missing required token: {token}"
-    assert "必须按 thinking-flow 技能完成" not in gemini_text, (
-        "GEMINI.md should NOT contain obsolete redirect to thinking-flow skill"
-    )
-    assert "第一轮只给千字内" not in gemini_text, (
-        "GEMINI.md should NOT contain obsolete Turn-1 stop-and-ask rule"
-    )
-    pass_check("gemini_md_v5_kernel_valid")
+    for old_token in ("【快慢自适应思维流】", "必须按 thinking-flow 技能完成", "第一轮只给千字内", "最多 5 条"):
+        assert old_token not in gemini_text, (
+            f"GEMINI.md should NOT contain obsolete v4/v5 token: {old_token}"
+        )
+    pass_check("gemini_md_v6_lean_router_valid")
 
 
 def test_tone_guard_unit() -> None:
@@ -866,13 +881,14 @@ def test_bootstrap_cloud_e2e() -> None:
         res1 = json.loads(proc1.stdout)
         assert res1.get("ok") is True and res1.get("layout") == "plugin", f"Unexpected output: {res1}"
         pj1 = json.loads((dest1 / "plugin.json").read_text(encoding="utf-8"))
-        assert pj1.get("version") == "5.1.0", f"Expected 5.1.0, got {pj1.get('version')}"
+        assert pj1.get("version") == "6.0.0", f"Expected 6.0.0, got {pj1.get('version')}"
         hk1 = json.loads((dest1 / "hooks.json").read_text(encoding="utf-8"))
         assert "PreInvocation" in hk1["thinking-flow"] and "Stop" in hk1["thinking-flow"]
         assert "PreToolUse" not in hk1["thinking-flow"]
         assert (dest1 / "skills" / "thinking-flow" / "SKILL.md").is_file()
         assert (skill_dir / "SKILL.md").is_file()
         assert (skill_dir / "scripts" / "bootstrap_cloud.py").is_file()
+        assert (skill_dir / "scripts" / "tf_gate.py").is_file()
         assert (skill_dir / "scripts" / "plugin.json").is_file()
         pass_check("bootstrap_from_plugin_layout")
 
@@ -901,18 +917,190 @@ def test_bootstrap_cloud_e2e() -> None:
         assert "PreInvocation" in hk2["thinking-flow"] and "Stop" in hk2["thinking-flow"]
         assert "PreToolUse" not in hk2["thinking-flow"]
         assert (dest2 / "skills" / "thinking-flow" / "SKILL.md").is_file()
-        for fn in ("common.py", "tone_guard.py", "pre_invocation_hook.py", "stop_review_hook.py"):
+        for fn in ("common.py", "tone_guard.py", "tf_gate.py", "pre_invocation_hook.py", "stop_review_hook.py"):
             assert (dest2 / "scripts" / fn).is_file(), f"Missing {fn} in bootstrapped dest2"
         pass_check("bootstrap_from_synced_skill_layout")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def run_tf_gate(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-X", "utf8", str(SCRIPTS_DIR / "tf_gate.py"), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+def test_tf_gate_unit() -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="tf_v6_gate_"))
+    try:
+        def valid_anchor(**overrides) -> dict:
+            d = {
+                "goal": "10 万资金做高回报实体或线上生意",
+                "scale_note": "本金 10 万，首期可控投入 3-6 万，年化机会成本高于打工时薪",
+                "hard_limits": ["不加盟"],
+                "tiered_assumptions": ["兼职/全职两档"],
+                "verified_facts": [
+                    {"claim": "增值税小规模免征政策", "source": "《中华人民共和国增值税法》第2条"},
+                    {"claim": "平台保证金公告", "source": "https://gov.cn/policy/example-rule"},
+                ],
+                "unknowns": ["实际转化率"],
+            }
+            d.update(overrides)
+            return d
+
+        def valid_meta(**overrides) -> dict:
+            d = {
+                "routes": [
+                    {"name": "路线A", "mechanism": "小批量定制批发", "bet": "押注复购", "sacrifice": "放弃散单"},
+                    {"name": "路线B", "mechanism": "B端轻设备租赁", "bet": "押注现金流", "sacrifice": "放弃扩城市"},
+                ],
+                "verified_sources_used": ["https://gov.cn/policy/example-rule"],
+                "equations": [
+                    {"label": "盈亏平衡", "expr": "(40000 * 0.25) - 6000", "claimed": 4000},
+                ],
+                "budget_items": [20000, 15000, 5000],
+                "declared_budget_total": 40000,
+                "unverified_gaps": ["首月询盘数"],
+            }
+            d.update(overrides)
+            return d
+
+        def write_dec(anchor: object, meta: object, body: str) -> tuple[Path, Path, Path]:
+            ap, mp, bp = tmp / "anchor.json", tmp / "meta.json", tmp / "body.md"
+            ap.write_text(json.dumps(anchor, ensure_ascii=False), encoding="utf-8")
+            mp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            bp.write_text(body, encoding="utf-8")
+            return ap, mp, bp
+
+        good_body = (
+            "# 两条机制不同的路线对比\n\n"
+            "首期可控投入 4 万元，留存 6 万元兜底，避免盲目压货和低时薪微利零工。"
+            "两条路线分别押注 B 端复购与轻设备现金流，核心转化率已标明待测并给出最小实测方法，"
+            "盈亏平衡公式、止损红线和前 14 天具体动作均已写明，详见文末编号出处。"
+        )
+
+        # 1. Valid pass even with many long URLs
+        long_urls = "\n".join(f"- https://official.gov.cn/rules/section-{i}/long-detail-page" for i in range(25))
+        ap, mp, bp = write_dec(valid_anchor(), valid_meta(), good_body + "\n\n" + long_urls)
+        res = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
+        assert res.returncode == 0 and json.loads(res.stdout)["ok"], res.stdout + res.stderr
+        pass_check("tf_gate_decision_valid_with_long_urls")
+
+        # 2. Prose length bounds & disable-via-zero rejection
+        ap, mp, bp = write_dec(valid_anchor(), valid_meta(), "字" * 4800)
+        assert run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp)).returncode == 0
+        ap, mp, bp = write_dec(valid_anchor(), valid_meta(), "字" * 4801)
+        bad_len = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
+        assert bad_len.returncode != 0 and any("exceeds max_chars ceiling 4800" in e for e in json.loads(bad_len.stdout)["errors"])
+        zero_off = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp), "--max-chars", "0")
+        assert zero_off.returncode != 0 and any("must be positive" in e for e in json.loads(zero_off.stdout)["errors"])
+        ap, mp, bp = write_dec(valid_anchor(), valid_meta(), "太短")
+        too_short = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
+        assert too_short.returncode != 0 and any("below minimum" in e for e in json.loads(too_short.stdout)["errors"])
+        pass_check("tf_gate_decision_prose_chars_and_bounds")
+
+        # 3. Root type & empty guards
+        ap, mp, bp = write_dec([], {}, good_body)
+        bad_root = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
+        assert bad_root.returncode != 0 and any("root must be an object" in e for e in json.loads(bad_root.stdout)["errors"])
+        ap, mp, bp = write_dec(valid_anchor(goal="", verified_facts=[]), valid_meta(verified_sources_used=[]), good_body)
+        bad_empty = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
+        errs = json.loads(bad_empty.stdout)["errors"]
+        assert bad_empty.returncode != 0 and any("anchor.goal" in e for e in errs) and any("verified_facts must be a non-empty list" in e for e in errs)
+        pass_check("tf_gate_decision_root_type_and_empty_guards")
+
+        # 4. Source precision & no false positives on 估算
+        real_file = tmp / "成本估算表.txt"
+        real_file.write_text("data", encoding="utf-8")
+        ap, mp, bp = write_dec(
+            valid_anchor(verified_facts=[
+                {"claim": "法规含估算字样", "source": "《建设工程投资估算编审规程》第3条"},
+                {"claim": "本地估算文件", "source": str(real_file)},
+                {"claim": "相对路径文件", "source": "成本估算表.txt"},
+            ]),
+            valid_meta(verified_sources_used=[str(real_file)]),
+            good_body,
+        )
+        ok_src = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp), "--workspace", str(tmp))
+        assert ok_src.returncode == 0, ok_src.stdout + ok_src.stderr
+        ap, mp, bp = write_dec(
+            valid_anchor(verified_facts=[
+                {"claim": "假域名", "source": "https://example.com/fake"},
+                {"claim": "无TLD", "source": "https://a.b"},
+                {"claim": "法规缺条号", "source": "《随便写一个法规》"},
+                {"claim": "目录冒充文件", "source": str(tmp)},
+                {"claim": "水词", "source": "行业经验估算"},
+            ]),
+            valid_meta(verified_sources_used=["https://not-in-anchor.org/data"]),
+            good_body,
+        )
+        bad_src = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
+        serrs = json.loads(bad_src.stdout)["errors"]
+        assert bad_src.returncode != 0 and len([e for e in serrs if "invalid source" in e]) == 5 and any("not in anchor.verified_facts" in e for e in serrs)
+        pass_check("tf_gate_decision_source_precision")
+
+        # 5. AST math error, injection, budget mismatch, placeholders & meta leaks
+        ap, mp, bp = write_dec(
+            valid_anchor(),
+            valid_meta(
+                equations=[
+                    {"label": "算错", "expr": "1000 * 0.2 - 50", "claimed": 300},
+                    {"label": "注入", "expr": "__import__('os').system('echo pwn')", "claimed": 0},
+                ],
+                budget_items=[1000, 2000],
+                declared_budget_total=5000,
+            ),
+            good_body + "\nTODO 待补充 Risk Critic anchor.json",
+        )
+        bad_math = run_tf_gate("check-decision", "--anchor", str(ap), "--meta", str(mp), "--body", str(bp))
+        merrs = json.loads(bad_math.stdout)["errors"]
+        assert (
+            bad_math.returncode != 0
+            and any("math mismatch" in e for e in merrs)
+            and any("disallowed syntax node" in e for e in merrs)
+            and any("budget total mismatch" in e for e in merrs)
+            and any("TODO" in e for e in merrs)
+            and any("Risk Critic" in e for e in merrs)
+            and any("anchor.json" in e for e in merrs)
+        ), merrs
+        pass_check("tf_gate_decision_math_injection_and_leaks")
+
+        # 6. check-code non-self-locking
+        src = tmp / "tf_gate.py"
+        src.write_text("# loads meta.json and anchor.json\ndef f(): return 1\n", encoding="utf-8")
+        cmp = tmp / "code_manifest.json"
+        cmp.write_text(json.dumps({"changed_files": [str(src)], "tradeoff_summary": "修复校验逻辑", "verify_cmds": [{"cmd": "pytest", "exit_code": 0}]}, ensure_ascii=False), encoding="utf-8")
+        assert run_tf_gate("check-code", "--manifest", str(cmp)).returncode == 0
+        cmp.write_text("[]", encoding="utf-8")
+        assert run_tf_gate("check-code", "--manifest", str(cmp)).returncode != 0
+        pass_check("tf_gate_code_no_self_lock")
+
+        # 7. check-web ignores comments, catches visible leaks
+        html = tmp / "index.html"
+        html.write_text("<!doctype html><html><body><!-- TODO ok --><script>// TODO ok\n</script><h1>Lin Zhou</h1><p>资料待补充</p></body></html>", encoding="utf-8")
+        wmp = tmp / "web_manifest.json"
+        wmp.write_text(json.dumps({"entry_file": str(html), "changed_files": [str(html)], "style_bet": "暗房接触印相风", "rejected_cliches": ["紫色渐变 Hero", "三栏毛玻璃卡片"], "build_cmd_exit_code": 0}, ensure_ascii=False), encoding="utf-8")
+        assert run_tf_gate("check-web", "--manifest", str(wmp)).returncode == 0
+        html.write_text("<html><body>TODO Lorem ipsum https://example.com/a.jpg</body></html>", encoding="utf-8")
+        bad_web = run_tf_gate("check-web", "--manifest", str(wmp))
+        werrs = json.loads(bad_web.stdout)["errors"]
+        assert bad_web.returncode != 0 and any("Lorem ipsum" in e for e in werrs) and any("example.com" in e for e in werrs) and any("TODO" in e for e in werrs)
+        pass_check("tf_gate_web_comment_safe_placeholders")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> None:
-    print("Running Thinking Flow v5 structure checks...")
+    print("Running Thinking Flow v6.0.0 structure checks...")
     test_plugin_structure()
     print("\nRunning tone_guard unit tests...")
     test_tone_guard_unit()
+    print("\nRunning tf_gate unit tests...")
+    test_tf_gate_unit()
     print("\nRunning pre_invocation_hook e2e tests...")
     pre_lat = test_pre_invocation_hook_e2e()
     print("\nRunning stop_review_hook e2e tests...")

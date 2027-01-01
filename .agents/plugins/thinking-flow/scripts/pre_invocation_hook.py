@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Zero-blocking PreInvocation hook for Thinking Flow v5.
+"""Zero-blocking PreInvocation hook for Thinking Flow v6.0.0.
 Runs only on invocationNum == 0:
 1. Lightweight anti-AI-slop check on previous turn (zero rerun, {} when clean).
-2. Explicit opt-in lock when the user asks to run thinking-flow or /thinking-flow
-   (reuses GEMINI.md directly without forcing an extra SKILL.md read).
+2. Explicit opt-in lock when the user asks to run thinking-flow or /thinking-flow,
+   pointing directly to the three-track SKILL.md kernel and tf_gate.py.
 Never intercepts tools or edits.
 """
 
@@ -41,9 +41,10 @@ ACTIVATE_RE = re.compile(
 )
 
 WAKEUP_NOTICE = (
-    "[思维流已强锁] 本轮已显式锁定按 GEMINI.md 的四步思维流执行（无需额外读取 SKILL.md）。"
-    "由你独立完成全套思考、查证与反方拆台（条件不全按约束分档推演，不反问甩锅）；"
-    "交付前必须在最后一次写入/定稿后完成隔离上下文独立盲审或真实浏览器实测，再紧凑交付。"
+    "[思维流已强锁] 本轮已显式锁定按 Thinking Flow v6.0.0 执行：请先读取 thinking-flow 技能的 SKILL.md，"
+    "按对应轨道（decision / code / web）完成补查与产物，跑通 tf_gate.py 硬检后再做隔离评审"
+    "（decision 并行 Risk+Value Critic，code 跑 Code Critic，web 起临时 127.0.0.1 服务用 browser 实测并审真图），"
+    "严禁把思考反问甩回给用户，双 PASS 后直接交付已审原稿。"
 )
 
 

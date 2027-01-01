@@ -51,6 +51,6 @@ if [ "$CLOUD_MODE" -eq 1 ]; then
   echo "Cloud sync staged: $CONFIG_DIR/GEMINI.md and $SKILL_DIR"
 fi
 
-echo "Installed thinking-flow v5 plugin to: $DEST"
+echo "Installed thinking-flow v6.0.0 plugin to: $DEST"
 echo "Running verification tests..."
 python3 -X utf8 "$DEST/tests/run_tests.py"

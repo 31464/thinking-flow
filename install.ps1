@@ -15,7 +15,7 @@ if (-not (Test-Path $ConfigDir)) {
     New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
 }
 
-# Sync global GEMINI.md (single source of truth for Thinking Flow v5 kernel)
+# Sync global GEMINI.md (single source of truth for Thinking Flow v6.0.0 routing)
 $GeminiSrc = Join-Path $ScriptDir 'GEMINI.md'
 $GeminiDest = Join-Path $ConfigDir 'GEMINI.md'
 if (Test-Path $GeminiSrc) {
@@ -39,7 +39,7 @@ Get-ChildItem -Path $Dest -Force | Where-Object { $_.Name -ne 'runtime' } | ForE
     Remove-Item -Path $_.FullName -Recurse -Force
 }
 
-# Copy Thinking Flow v5 plugin files
+# Copy Thinking Flow v6.0.0 plugin files
 Get-ChildItem -Path $Src -Force | ForEach-Object {
     $target = Join-Path $Dest $_.Name
     Copy-Item -Path $_.FullName -Destination $target -Recurse -Force
@@ -71,13 +71,13 @@ $HooksJson = @'
 $HooksPath = Join-Path $Dest 'hooks.json'
 [System.IO.File]::WriteAllText($HooksPath, $HooksJson.TrimStart().Replace("`r`n", "`n") + "`n", $Utf8NoBom)
 
-Write-Host "Installed thinking-flow v5 plugin to: $Dest"
+Write-Host "Installed thinking-flow v6.0.0 plugin to: $Dest"
 
 if (-not (Test-Path $PyExe)) {
     throw "Bundled Python runtime not found at $PyExe"
 }
 
-Write-Host "Running v5 verification tests with bundled Python..."
+Write-Host "Running v6.0.0 verification tests with bundled Python..."
 & $PyExe -X utf8 (Join-Path $Dest 'tests\run_tests.py')
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
