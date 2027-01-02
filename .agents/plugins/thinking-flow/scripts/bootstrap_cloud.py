@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-bootstrapper for Thinking Flow v6.0.0 on Linux / cloud VMs (stdlib only).
+"""Self-bootstrapper for Thinking Flow v6.2.0 on Linux / cloud VMs (stdlib only).
 
 Works in either layout:
 - Layout A: <plugin_root>/scripts/bootstrap_cloud.py
@@ -15,20 +15,22 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
+VERSION = "6.2.0"
+
 LINUX_HOOKS = {
     "thinking-flow": {
         "enabled": True,
         "PreInvocation": [
             {
                 "type": "command",
-                "command": "python3 ./scripts/pre_invocation_hook.py",
+                "command": "python3 -X utf8 ./scripts/pre_invocation_hook.py",
                 "timeout": 5,
             }
         ],
         "Stop": [
             {
                 "type": "command",
-                "command": "python3 ./scripts/stop_review_hook.py",
+                "command": "python3 -X utf8 ./scripts/stop_review_hook.py",
                 "timeout": 5,
             }
         ],
@@ -38,8 +40,8 @@ LINUX_HOOKS = {
 FALLBACK_PLUGIN_JSON = {
     "name": "thinking-flow",
     "displayName": "Thinking Flow",
-    "version": "6.0.0",
-    "description": "极简路由常驻 GEMINI.md + 三轨轻量思维内核 SKILL.md + 确定性硬检 tf_gate.py + 并行隔离双审（Risk/Value、Code、浏览器实测+截图评审），配套零误伤双轻钩子。",
+    "version": VERSION,
+    "description": "极简路由常驻 GEMINI.md + 三轨轻量思维内核 SKILL.md + decision 确定性硬检 tf_gate.py + code/web 实测真图直审与并行隔离盲审，配套零误伤双轻钩子。",
     "author": {"name": "31464"},
     "repository": "https://github.com/31464/thinking-flow",
 }
@@ -65,12 +67,21 @@ def _clear_except_runtime(dest: Path) -> None:
             child.unlink()
 
 
+def _copy_if_different(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.resolve() == dst.resolve():
+        return
+    shutil.copy2(src, dst)
+
+
 def _copy_py_scripts(src_dir: Path, dst_dir: Path) -> List[str]:
     dst_dir.mkdir(parents=True, exist_ok=True)
     copied: List[str] = []
+    same_dir = src_dir.resolve() == dst_dir.resolve()
     for item in sorted(src_dir.glob("*.py")):
         target = dst_dir / item.name
-        shutil.copy2(item, target)
+        if not same_dir:
+            shutil.copy2(item, target)
         try:
             os.chmod(target, 0o755)
         except OSError:
@@ -97,7 +108,7 @@ def _copy_gemini_md(src: Path, dst: Path) -> Dict[str, Optional[str]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Bootstrap Thinking Flow v6.0.0 plugin for Linux/cloud environments."
+        description=f"Bootstrap Thinking Flow v{VERSION} plugin for Linux/cloud environments."
     )
     parser.add_argument(
         "--dest",
@@ -161,24 +172,28 @@ def main() -> int:
         )
         return 1
 
-    # Install into plugin destination (preserve runtime/ if present)
-    _clear_except_runtime(dest)
-
-    if plugin_json_src.is_file():
-        shutil.copy2(plugin_json_src, dest / "plugin.json")
-    else:
+    # Guard against in-place self-deletion when running directly from dest/scripts
+    in_place_plugin = layout == "plugin" and dest == parent.resolve()
+    if not in_place_plugin:
+        _clear_except_runtime(dest)
+        if plugin_json_src.is_file():
+            _copy_if_different(plugin_json_src, dest / "plugin.json")
+        else:
+            _write_json(dest / "plugin.json", FALLBACK_PLUGIN_JSON)
+    elif not (dest / "plugin.json").is_file():
         _write_json(dest / "plugin.json", FALLBACK_PLUGIN_JSON)
 
     _write_json(dest / "hooks.json", LINUX_HOOKS)
     copied_scripts = _copy_py_scripts(here, dest / "scripts")
 
     skill_dst = dest / "skills" / "thinking-flow" / "SKILL.md"
-    skill_dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(skill_src, skill_dst)
+    _copy_if_different(skill_src, skill_dst)
 
     if tests_src and tests_src.is_dir():
-        shutil.copytree(tests_src, dest / "tests")
-        for py in (dest / "tests").glob("*.py"):
+        tests_dst = dest / "tests"
+        if tests_src.resolve() != tests_dst.resolve():
+            shutil.copytree(tests_src, tests_dst)
+        for py in tests_dst.glob("*.py"):
             try:
                 os.chmod(py, 0o755)
             except OSError:
@@ -189,13 +204,14 @@ def main() -> int:
     if args.skill_dir:
         sdir = Path(args.skill_dir).expanduser().resolve()
         sdir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(skill_src, sdir / "SKILL.md")
+        _copy_if_different(skill_src, sdir / "SKILL.md")
         s_scripts = sdir / "scripts"
-        if s_scripts.exists():
-            shutil.rmtree(s_scripts)
+        if s_scripts.resolve() != here.resolve():
+            if s_scripts.exists():
+                shutil.rmtree(s_scripts)
         _copy_py_scripts(here, s_scripts)
         if plugin_json_src.is_file():
-            shutil.copy2(plugin_json_src, s_scripts / "plugin.json")
+            _copy_if_different(plugin_json_src, s_scripts / "plugin.json")
         else:
             _write_json(s_scripts / "plugin.json", FALLBACK_PLUGIN_JSON)
         _write_json(s_scripts / "hooks.json", LINUX_HOOKS)
@@ -245,6 +261,7 @@ def main() -> int:
                 "skillDir": staged_skill_dir,
                 "geminiMd": gemini_result,
                 "testsPassed": tests_passed,
+                "inPlace": in_place_plugin,
             },
             ensure_ascii=False,
         )
