@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Zero-rerun anti-AI-slop detector for PreInvocation (reads tail of transcriptPath).
-Pure stdlib, <1ms runtime, strictly calibrated to avoid penalizing clear lists
+"""Zero-rerun anti-AI-slop detector for Thinking Flow v6.2.0 PreInvocation.
+Pure stdlib, progressive tail scan, strictly calibrated to avoid penalizing clear lists
 or accurate written Chinese / technical terms.
 """
 
-import json
 import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-TAIL_BYTES = 32768
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import read_last_assistant_turn
 
 BUZZWORDS = (
     "闭环",
@@ -58,42 +59,12 @@ FILLER_PATTERNS = (
     r"建议您.{0,6}聚焦核心场景",
 )
 
+EXEMPT_USER_KEYWORDS = ("ai味", "举例", "示例")
+
 
 def read_last_assistant_reply(transcript_path: str) -> Tuple[Optional[int], str]:
-    if not transcript_path:
-        return None, ""
-    p = Path(transcript_path)
-    if not p.is_file():
-        return None, ""
-    try:
-        size = p.stat().st_size
-        if size <= 0:
-            return None, ""
-        with p.open("rb") as f:
-            if size > TAIL_BYTES:
-                f.seek(size - TAIL_BYTES)
-            chunk = f.read()
-        text = chunk.decode("utf-8", errors="ignore")
-        lines = text.splitlines()
-        for raw_line in reversed(lines):
-            line = raw_line.strip()
-            if not line or not line.startswith("{"):
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            if (
-                obj.get("source") == "MODEL"
-                and obj.get("type") == "PLANNER_RESPONSE"
-                and isinstance(obj.get("content"), str)
-                and obj["content"].strip()
-            ):
-                step_idx = obj.get("step_index")
-                return int(step_idx) if step_idx is not None else None, obj["content"]
-    except Exception:
-        return None, ""
-    return None, ""
+    step_idx, content, _ = read_last_assistant_turn(transcript_path)
+    return step_idx, content
 
 
 def strip_code_and_quotes(text: str) -> str:
@@ -144,14 +115,17 @@ def detect_ai_slop(text: str) -> List[str]:
 
 
 def check_prev_turn_tone(payload: Dict[str, Any], state: Dict[str, Any]) -> str:
-    user_input = (payload.get("lastUserInput") or "").lower()
-    if any(kw in user_input for kw in ("ai味", "举例", "示例")):
-        return ""
     transcript_path = str(payload.get("transcriptPath") or "")
-    step_idx, content = read_last_assistant_reply(transcript_path)
+    step_idx, content, prev_user_input = read_last_assistant_turn(transcript_path)
     if step_idx is None or step_idx == state.get("last_tone_step"):
         return ""
     state["last_tone_step"] = step_idx
+
+    # Exempt when the prompt that produced this reply explicitly asked for AI-slop examples
+    prompt_to_check = (prev_user_input or str(payload.get("lastUserInput") or "")).lower()
+    if any(kw in prompt_to_check for kw in EXEMPT_USER_KEYWORDS):
+        return ""
+
     flags = detect_ai_slop(content)
     if not flags:
         return ""

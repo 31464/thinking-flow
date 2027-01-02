@@ -1,9 +1,11 @@
 $ErrorActionPreference = 'Stop'
 
+$Version = '6.2.0'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Src = Join-Path $ScriptDir '.agents\plugins\thinking-flow'
 $ConfigDir = Join-Path $env:USERPROFILE '.gemini\config'
 $Dest = Join-Path $ConfigDir 'plugins\thinking-flow'
+$SkillDir = Join-Path $env:USERPROFILE '.gemini\skills\thinking-flow'
 $PyExe = Join-Path $Dest 'runtime\python\python.exe'
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
@@ -15,7 +17,7 @@ if (-not (Test-Path $ConfigDir)) {
     New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
 }
 
-# Sync global GEMINI.md (single source of truth for Thinking Flow v6.0.0 routing)
+# Sync global GEMINI.md (single source of truth for Thinking Flow v6.2.0 routing)
 $GeminiSrc = Join-Path $ScriptDir 'GEMINI.md'
 $GeminiDest = Join-Path $ConfigDir 'GEMINI.md'
 if (Test-Path $GeminiSrc) {
@@ -39,7 +41,7 @@ Get-ChildItem -Path $Dest -Force | Where-Object { $_.Name -ne 'runtime' } | ForE
     Remove-Item -Path $_.FullName -Recurse -Force
 }
 
-# Copy Thinking Flow v6.0.0 plugin files
+# Copy Thinking Flow v6.2.0 plugin files
 Get-ChildItem -Path $Src -Force | ForEach-Object {
     $target = Join-Path $Dest $_.Name
     Copy-Item -Path $_.FullName -Destination $target -Recurse -Force
@@ -71,13 +73,27 @@ $HooksJson = @'
 $HooksPath = Join-Path $Dest 'hooks.json'
 [System.IO.File]::WriteAllText($HooksPath, $HooksJson.TrimStart().Replace("`r`n", "`n") + "`n", $Utf8NoBom)
 
-Write-Host "Installed thinking-flow v6.0.0 plugin to: $Dest"
+# Keep existing personal skill mirror in sync to prevent cross-version tf_gate drift
+if (Test-Path $SkillDir) {
+    $SkillScripts = Join-Path $SkillDir 'scripts'
+    Copy-Item -Path (Join-Path $Src 'skills\thinking-flow\SKILL.md') -Destination (Join-Path $SkillDir 'SKILL.md') -Force
+    if (Test-Path $SkillScripts) {
+        Remove-Item -Path $SkillScripts -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $SkillScripts -Force | Out-Null
+    Copy-Item -Path (Join-Path $Src 'scripts\*.py') -Destination $SkillScripts -Force
+    Copy-Item -Path (Join-Path $Src 'plugin.json') -Destination (Join-Path $SkillScripts 'plugin.json') -Force
+    Copy-Item -Path (Join-Path $Src 'hooks.json') -Destination (Join-Path $SkillScripts 'hooks.json') -Force
+    Write-Host "Synced existing skill directory: $SkillDir"
+}
+
+Write-Host "Installed thinking-flow v$Version plugin to: $Dest"
 
 if (-not (Test-Path $PyExe)) {
     throw "Bundled Python runtime not found at $PyExe"
 }
 
-Write-Host "Running v6.0.0 verification tests with bundled Python..."
+Write-Host "Running v$Version verification tests with bundled Python..."
 & $PyExe -X utf8 (Join-Path $Dest 'tests\run_tests.py')
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

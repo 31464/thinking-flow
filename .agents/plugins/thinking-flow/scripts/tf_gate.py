@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Deterministic lightweight gate for Thinking Flow v6.1.0 (zero-daemon, pure stdlib)."""
+"""Deterministic lightweight decision gate for Thinking Flow v6.2.0 (zero-daemon, pure stdlib)."""
 
 from __future__ import annotations
 
 import argparse
 import ast
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+VERSION = "6.2.0"
 
 VAGUE_SOURCES = (
     "公开资料",
@@ -32,6 +35,9 @@ PLACEHOLDER_HOSTS = {
     "a.b",
     "test.com",
     "localhost",
+    "127.0.0.1",
+    "0.0.0.0",
+    "::1",
 }
 
 PLACEHOLDER_PATTERNS = (
@@ -44,6 +50,7 @@ PLACEHOLDER_PATTERNS = (
 )
 
 META_LEAK_TERMS = (
+    "decision.json",
     "anchor.json",
     "meta.json",
     "code_manifest.json",
@@ -58,6 +65,7 @@ META_LEAK_TERMS = (
 
 _ALLOWED_BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
 _ALLOWED_UNARYOPS = (ast.UAdd, ast.USub)
+_INLINE_URL_RE = re.compile(r"https?://[^\s\u4e00-\u9fff，。！？；：、）》」』】\)\]>\"']+")
 
 
 def _load_json_dict(path: Path, label: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -70,16 +78,47 @@ def _load_json_dict(path: Path, label: str) -> tuple[dict[str, Any] | None, str 
     return data, None
 
 
-def _normalize_source_for_compare(src: str) -> str:
-    """Normalize URL/text source for overlap comparison (ignores scheme, fragment, trailing slash)."""
+def _resolve_existing_file(src: str, base_dirs: list[Path]) -> Path | None:
+    p = Path(src)
+    if p.is_file():
+        return p.resolve()
+    if not p.is_absolute():
+        for bd in base_dirs:
+            cand = (bd / p).resolve()
+            if cand.is_file():
+                return cand
+    return None
+
+
+def _normalize_source_for_compare(src: str, base_dirs: list[Path] | None = None) -> str:
+    """Normalize URL, regulation citation, or file path for reliable matching and overlap detection."""
     s = src.strip()
     if re.match(r"^https?://", s, re.IGNORECASE):
         parsed = urlparse(s)
-        netloc = (parsed.netloc or "").lower()
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        port = parsed.port
+        if port and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+            netloc = f"{host}:{port}"
+        else:
+            netloc = host
         path = parsed.path.rstrip("/")
         query = f"?{parsed.query}" if parsed.query else ""
         return f"{netloc}{path}{query}"
-    return s
+
+    if re.search(r"《[^》]{2,}》", s):
+        return re.sub(r"\s+", "", s)
+
+    resolved = _resolve_existing_file(s, base_dirs or [])
+    if resolved is not None:
+        return str(resolved).replace("\\", "/")
+
+    norm = s.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
 
 
 def _is_valid_source(src: str, base_dirs: list[Path]) -> tuple[bool, str]:
@@ -87,8 +126,10 @@ def _is_valid_source(src: str, base_dirs: list[Path]) -> tuple[bool, str]:
     if not s:
         return False, "empty source"
 
-    # 1. URL check (reject placeholder hosts / bare invalid domains)
+    # 1. URL check (reject spaces, placeholder hosts, bare invalid domains)
     if re.match(r"^https?://", s, re.IGNORECASE):
+        if any(ch.isspace() for ch in s):
+            return False, f"URL contains whitespace in '{s}'"
         parsed = urlparse(s)
         host = (parsed.hostname or "").lower()
         if not host or "." not in host:
@@ -101,21 +142,16 @@ def _is_valid_source(src: str, base_dirs: list[Path]) -> tuple[bool, str]:
 
     # 2. Regulation check: 《...》 must carry article number or official doc number/year
     if re.search(r"《[^》]{2,}》", s):
-        if re.search(r"(第[零一二三四五六七八九十百千万\d]+条|第\d+号|〔\d{4}〕\d+号|\d{4}年第\d+号|令第\d+号)", s):
+        compact = re.sub(r"\s+", "", s)
+        if re.search(r"(第[零一二三四五六七八九十百千万\d]+条|第\d+号|〔\d{4}〕\d+号|\d{4}年第\d+号|令第\d+号)", compact):
             return True, "regulation"
         return False, f"regulation citation missing article or document number: '{s}'"
 
     # 3. Existing local file check (reject directories like '.')
-    p = Path(s)
-    if p.is_file():
+    if _resolve_existing_file(s, base_dirs) is not None:
         return True, "path"
-    if not p.is_absolute():
-        for bd in base_dirs:
-            cand = (bd / s).resolve()
-            if cand.is_file():
-                return True, "relative_path"
 
-    # 4. Only unmatched plain text is checked against vague terms
+    # 4. Unmatched plain text checked against vague terms
     for bad in VAGUE_SOURCES:
         if bad in s:
             return False, f"vague source term '{bad}' in '{s}'"
@@ -144,48 +180,39 @@ def safe_eval_math(expr: str) -> float:
             left = _eval(node.left)
             right = _eval(node.right)
             if isinstance(node.op, ast.Add):
-                return left + right
-            if isinstance(node.op, ast.Sub):
-                return left - right
-            if isinstance(node.op, ast.Mult):
-                return left * right
-            if isinstance(node.op, ast.Div):
-                return left / right
-            if isinstance(node.op, ast.FloorDiv):
-                return left // right
-            if isinstance(node.op, ast.Mod):
-                return left % right
-            if isinstance(node.op, ast.Pow):
+                res: Any = left + right
+            elif isinstance(node.op, ast.Sub):
+                res = left - right
+            elif isinstance(node.op, ast.Mult):
+                res = left * right
+            elif isinstance(node.op, ast.Div):
+                res = left / right
+            elif isinstance(node.op, ast.FloorDiv):
+                res = left // right
+            elif isinstance(node.op, ast.Mod):
+                res = left % right
+            else:
                 if abs(right) > 100 or abs(left) > 1e9:
                     raise ValueError(f"exponent out of safe bounds: {left}**{right}")
-                return left ** right
+                res = left ** right
+            if isinstance(res, complex) or not math.isfinite(res):
+                raise ValueError(f"non-finite or complex result: {res!r}")
+            return float(res)
         raise ValueError(f"disallowed syntax node: {type(node).__name__}")
 
-    return _eval(tree)
+    result = _eval(tree)
+    if isinstance(result, complex) or not math.isfinite(result):
+        raise ValueError(f"non-finite or complex result: {result!r}")
+    return float(result)
 
 
 def count_prose_chars(markdown: str) -> int:
-    """Count readable prose chars excluding markdown URLs, table borders, and excess whitespace."""
+    """Count readable prose chars excluding code fences, inline URLs, markdown punctuation, and whitespace."""
     text = re.sub(r"```.*?```", "", markdown, flags=re.DOTALL)
-    text = re.sub(r"https?://\S+", "", text)
+    text = _INLINE_URL_RE.sub("", text)
     text = re.sub(r"[|#`*>\-_=~\[\]()]", "", text)
     text = re.sub(r"\s+", "", text)
     return len(text)
-
-
-def _strip_comments_and_tests(text: str, suffix: str) -> str:
-    if suffix in (".html", ".htm"):
-        # Remove HTML comments, script/style bodies for visible-text placeholder scan
-        cleaned = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
-        cleaned = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
-        cleaned = re.sub(r"<[^>]+>", " ", cleaned)
-        return cleaned
-    if suffix in (".js", ".mjs", ".ts", ".tsx", ".jsx", ".css"):
-        cleaned = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-        if suffix != ".css":
-            cleaned = re.sub(r"//.*", "", cleaned)
-        return cleaned
-    return text
 
 
 def _scan_body_redlines(text: str, label: str, errors: list[str]) -> None:
@@ -203,8 +230,7 @@ def _check_close(actual: float, claimed: float, tol: float = 0.01) -> bool:
 
 
 def check_decision(
-    anchor_path: Path,
-    meta_path: Path,
+    decision_path: Path,
     body_path: Path,
     max_chars: int = 4800,
     min_chars: int = 80,
@@ -215,20 +241,15 @@ def check_decision(
         return [f"max_chars must be positive, got {max_chars}"]
     if min_chars < 0:
         return [f"min_chars must be non-negative, got {min_chars}"]
-    if not anchor_path.is_file():
-        return [f"missing anchor file: {anchor_path}"]
-    if not meta_path.is_file():
-        return [f"missing meta file: {meta_path}"]
+    if not decision_path.is_file():
+        return [f"missing decision file: {decision_path}"]
     if not body_path.is_file():
         return [f"missing body file: {body_path}"]
 
-    anchor, err = _load_json_dict(anchor_path, "anchor")
+    pack, err = _load_json_dict(decision_path, "decision")
     if err:
         return [err]
-    meta, err = _load_json_dict(meta_path, "meta")
-    if err:
-        return [err]
-    assert anchor is not None and meta is not None
+    assert pack is not None
 
     body = body_path.read_text(encoding="utf-8")
     prose_len = count_prose_chars(body)
@@ -238,377 +259,239 @@ def check_decision(
         errors.append(f"body.md readable prose length {prose_len} is below minimum {min_chars}")
     elif prose_len > max_chars:
         errors.append(
-            f"body.md readable prose length {prose_len} exceeds max_chars ceiling {max_chars}; compress redundant prose while keeping routes, math, redlines, and first steps"
+            f"body.md readable prose length {prose_len} exceeds max_chars ceiling {max_chars}; "
+            "compress redundant prose while keeping routes, math, redlines, and first steps"
         )
 
-    mode = anchor.get("decision_mode")
+    mode = pack.get("decision_mode")
     if not isinstance(mode, str) or mode not in ("open", "closed"):
-        errors.append(f"anchor.decision_mode must be 'open' or 'closed', got {mode!r}")
+        errors.append(f"decision.decision_mode must be 'open' or 'closed', got {mode!r}")
         mode = None
 
-    for field in ("goal", "scale_note"):
-        if not isinstance(anchor.get(field), str) or not anchor[field].strip():
-            errors.append(f"anchor.{field} must be a non-empty string")
-    for field in ("hard_limits", "tiered_assumptions", "unknowns"):
-        val = anchor.get(field)
-        if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
-            errors.append(f"anchor.{field} must be a list of non-empty strings")
-
-    base_dirs = [anchor_path.parent]
+    base_dirs = [decision_path.parent]
     if workspace is not None:
         base_dirs.insert(0, workspace.resolve())
 
-    # Separate sets so a single comprehensive doc can appear in both kinds without overwriting
-    landscape_sources: set[str] = set()
-    constraint_sources: set[str] = set()
-    vfacts = anchor.get("verified_facts")
-    if not isinstance(vfacts, list) or len(vfacts) == 0:
-        errors.append("anchor.verified_facts must be a non-empty list")
+    # 1. Facts: normalized sets per kind (same comprehensive doc allowed in both if paired)
+    norm_land: set[str] = set()
+    norm_cons: set[str] = set()
+    facts = pack.get("facts")
+    if not isinstance(facts, list) or len(facts) == 0:
+        errors.append("decision.facts must be a non-empty list")
     else:
-        for i, item in enumerate(vfacts):
+        for i, item in enumerate(facts):
             if not isinstance(item, dict) or not isinstance(item.get("claim"), str) or not item["claim"].strip():
-                errors.append(f"anchor.verified_facts[{i}] missing claim")
+                errors.append(f"decision.facts[{i}] missing claim")
                 continue
             kind = item.get("kind")
             if not isinstance(kind, str) or kind not in ("landscape", "constraint"):
-                errors.append(
-                    f"anchor.verified_facts[{i}] kind must be 'landscape' or 'constraint', got {kind!r}"
-                )
+                errors.append(f"decision.facts[{i}] kind must be 'landscape' or 'constraint', got {kind!r}")
                 continue
             raw_src = item.get("source")
             src = raw_src.strip() if isinstance(raw_src, str) else ""
             ok, reason = _is_valid_source(src, base_dirs)
             if not ok:
-                errors.append(f"anchor.verified_facts[{i}] invalid source: {reason}")
-            elif kind == "landscape":
-                landscape_sources.add(src)
+                errors.append(f"decision.facts[{i}] invalid source: {reason}")
+                continue
+            norm = _normalize_source_for_compare(src, base_dirs)
+            if kind == "landscape":
+                norm_land.add(norm)
             else:
-                constraint_sources.add(src)
+                norm_cons.add(norm)
 
-        if not landscape_sources:
-            errors.append("anchor.verified_facts must contain at least 1 valid 'landscape' fact")
-        if not constraint_sources:
-            errors.append("anchor.verified_facts must contain at least 1 valid 'constraint' fact")
-        if landscape_sources and constraint_sources:
-            norm_land = {_normalize_source_for_compare(s) for s in landscape_sources}
-            norm_cons = {_normalize_source_for_compare(s) for s in constraint_sources}
-            if norm_land == norm_cons:
+        if mode == "open":
+            if not norm_land:
+                errors.append("decision.facts must contain at least 1 valid 'landscape' fact in 'open' mode")
+            if not norm_cons:
+                errors.append("decision.facts must contain at least 1 valid 'constraint' fact in 'open' mode")
+            if norm_land and norm_cons and norm_land == norm_cons:
                 errors.append(
-                    "anchor.verified_facts 'landscape' and 'constraint' source sets must not be identical (fragment/slash/scheme ignored)"
+                    "decision.facts 'landscape' and 'constraint' source sets must not be identical in 'open' mode"
                 )
+        elif mode == "closed":
+            if not norm_land and not norm_cons:
+                errors.append("decision.facts must contain at least 1 valid fact")
 
+    # 2. Candidate pool (required in 'open' mode: >=4 candidates, >=1 rejected with reason, 2-3 kept)
     kept_names: set[str] = set()
     if mode == "open":
-        pool = anchor.get("candidate_pool")
-        if not isinstance(pool, list) or len(pool) < 5:
-            errors.append("anchor.candidate_pool must be a list of at least 5 candidates when decision_mode is 'open'")
+        pool = pack.get("candidate_pool")
+        if not isinstance(pool, list) or len(pool) < 4:
+            errors.append("decision.candidate_pool must be a list of at least 4 candidates when decision_mode is 'open'")
         else:
             seen_names: set[str] = set()
             rejected_count = 0
             for i, item in enumerate(pool):
                 if not isinstance(item, dict):
-                    errors.append(f"anchor.candidate_pool[{i}] must be an object")
+                    errors.append(f"decision.candidate_pool[{i}] must be an object")
                     continue
                 raw_name = item.get("name")
                 name = raw_name.strip() if isinstance(raw_name, str) else ""
                 if not name:
-                    errors.append(f"anchor.candidate_pool[{i}] missing name")
+                    errors.append(f"decision.candidate_pool[{i}] missing name")
                     continue
                 name_key = name.lower()
                 if name_key in seen_names:
-                    errors.append(f"anchor.candidate_pool[{i}] duplicates candidate name '{name}'")
+                    errors.append(f"decision.candidate_pool[{i}] duplicates candidate name '{name}'")
                 seen_names.add(name_key)
 
                 status = item.get("status")
                 if not isinstance(status, str) or status not in ("kept", "rejected"):
                     errors.append(
-                        f"anchor.candidate_pool[{i}] ({name}) status must be 'kept' or 'rejected', got {status!r}"
+                        f"decision.candidate_pool[{i}] ({name}) status must be 'kept' or 'rejected', got {status!r}"
                     )
                     continue
                 if status == "rejected":
                     reason_val = item.get("reason")
                     if not isinstance(reason_val, str) or not reason_val.strip():
-                        errors.append(f"anchor.candidate_pool[{i}] ({name}) rejected item requires non-empty reason")
+                        errors.append(f"decision.candidate_pool[{i}] ({name}) rejected item requires non-empty reason")
                     else:
                         rejected_count += 1
                 else:
                     kept_names.add(name_key)
-                    basis_val = item.get("basis")
-                    basis_items: list[str] = []
-                    if isinstance(basis_val, str):
-                        if basis_val.strip():
-                            basis_items = [basis_val.strip()]
-                        else:
-                            errors.append(f"anchor.candidate_pool[{i}] ({name}) kept item basis must be non-empty")
-                    elif isinstance(basis_val, list):
-                        if not basis_val or not all(isinstance(b, str) and b.strip() for b in basis_val):
-                            errors.append(
-                                f"anchor.candidate_pool[{i}] ({name}) kept item basis list must contain non-empty strings"
-                            )
-                        else:
-                            basis_items = [b.strip() for b in basis_val]
-                    else:
-                        errors.append(
-                            f"anchor.candidate_pool[{i}] ({name}) kept item basis must be a non-empty string or list of non-empty strings"
-                        )
-                    for b in basis_items:
-                        if b not in landscape_sources:
-                            errors.append(
-                                f"anchor.candidate_pool[{i}] ({name}) basis not in anchor 'landscape' sources: '{b}'"
-                            )
 
-            if rejected_count < 2:
+            if rejected_count < 1:
                 errors.append(
-                    f"anchor.candidate_pool must contain at least 2 rejected candidates with reasons, got {rejected_count}"
+                    f"decision.candidate_pool must contain at least 1 rejected candidate with reason, got {rejected_count}"
                 )
             if not (2 <= len(kept_names) <= 3):
                 errors.append(
-                    f"anchor.candidate_pool must keep 2 to 3 candidates in 'open' mode, got {len(kept_names)}"
+                    f"decision.candidate_pool must keep 2 to 3 candidates in 'open' mode, got {len(kept_names)}"
                 )
 
-    routes = meta.get("routes")
+    # 3. Routes: name matching + normalized source subset binding
+    routes = pack.get("routes")
     min_routes = 1 if mode == "closed" else 2
     if not isinstance(routes, list) or len(routes) < min_routes:
-        errors.append(f"meta.routes must contain at least {min_routes} route(s) for decision_mode={mode or 'unknown'!r}")
+        errors.append(
+            f"decision.routes must contain at least {min_routes} route(s) for decision_mode={mode or 'unknown'!r}"
+        )
     else:
-        seen_mech: set[str] = set()
         seen_route_names: set[str] = set()
         for i, r in enumerate(routes):
             if not isinstance(r, dict):
-                errors.append(f"meta.routes[{i}] must be an object")
+                errors.append(f"decision.routes[{i}] must be an object")
                 continue
-            for rf in ("name", "mechanism", "bet", "sacrifice"):
-                val = r.get(rf)
-                if not isinstance(val, str) or not val.strip():
-                    errors.append(f"meta.routes[{i}] missing '{rf}'")
-            r_name = r.get("name").strip().lower() if isinstance(r.get("name"), str) and r.get("name").strip() else ""
-            if r_name:
+            raw_rname = r.get("name")
+            r_name = raw_rname.strip().lower() if isinstance(raw_rname, str) and raw_rname.strip() else ""
+            if not r_name:
+                errors.append(f"decision.routes[{i}] missing 'name'")
+            else:
                 if r_name in seen_route_names:
-                    errors.append(f"meta.routes[{i}] duplicates route name '{r.get('name').strip()}'")
+                    errors.append(f"decision.routes[{i}] duplicates route name '{raw_rname.strip()}'")
                 seen_route_names.add(r_name)
-            mech = (
-                r.get("mechanism").strip().lower()
-                if isinstance(r.get("mechanism"), str) and r.get("mechanism").strip()
-                else ""
-            )
-            if mech:
-                if mech in seen_mech:
-                    errors.append(f"meta.routes[{i}] duplicates mechanism '{mech}'")
-                seen_mech.add(mech)
 
-            for field, allowed_set, kind_label in (
-                ("landscape_sources", landscape_sources, "landscape"),
-                ("constraint_sources", constraint_sources, "constraint"),
+            valid_source_count = 0
+            for field, allowed_norm, kind_label in (
+                ("landscape_sources", norm_land, "landscape"),
+                ("constraint_sources", norm_cons, "constraint"),
             ):
                 src_list = r.get(field)
-                if not isinstance(src_list, list) or len(src_list) == 0:
-                    errors.append(f"meta.routes[{i}].{field} must be a non-empty list of strings")
+                if mode == "closed" and src_list is None:
+                    continue
+                if not isinstance(src_list, list):
+                    errors.append(f"decision.routes[{i}].{field} must be a list of strings")
+                    continue
+                if mode != "closed" and len(src_list) == 0:
+                    errors.append(f"decision.routes[{i}].{field} must be a non-empty list of strings")
                     continue
                 for j, raw_s in enumerate(src_list):
                     if not isinstance(raw_s, str) or not raw_s.strip():
-                        errors.append(f"meta.routes[{i}].{field}[{j}] must be a non-empty string")
+                        errors.append(f"decision.routes[{i}].{field}[{j}] must be a non-empty string")
                         continue
-                    s = raw_s.strip()
-                    if s not in allowed_set:
+                    norm_s = _normalize_source_for_compare(raw_s, base_dirs)
+                    if norm_s not in allowed_norm:
                         errors.append(
-                            f"meta.routes[{i}].{field}[{j}] not in anchor '{kind_label}' sources: '{s}'"
+                            f"decision.routes[{i}].{field}[{j}] not in decision '{kind_label}' sources: '{raw_s.strip()}'"
                         )
+                    else:
+                        valid_source_count += 1
+
+            if mode == "closed" and valid_source_count < 1:
+                errors.append(
+                    f"decision.routes[{i}] must reference at least 1 valid source across landscape_sources / constraint_sources"
+                )
 
         if mode == "open" and kept_names and seen_route_names != kept_names:
             errors.append(
-                f"meta.routes names {sorted(seen_route_names)} must match anchor.candidate_pool kept names {sorted(kept_names)}"
+                f"decision.routes names {sorted(seen_route_names)} must match decision.candidate_pool kept names {sorted(kept_names)}"
             )
 
-    equations = meta.get("equations")
+    # 4. Equations (AST-verified)
+    equations = pack.get("equations")
     if not isinstance(equations, list):
-        errors.append("meta.equations must be a list")
+        errors.append("decision.equations must be a list")
     else:
         for i, eq in enumerate(equations):
             if not isinstance(eq, dict):
-                errors.append(f"meta.equations[{i}] must be an object")
+                errors.append(f"decision.equations[{i}] must be an object")
                 continue
             label = str(eq.get("label", f"eq[{i}]"))
             expr = eq.get("expr")
             claimed = eq.get("claimed")
             if isinstance(claimed, bool) or not isinstance(claimed, (int, float)):
-                errors.append(f"meta.equations[{i}] ({label}) claimed must be a number")
+                errors.append(f"decision.equations[{i}] ({label}) claimed must be a number")
                 continue
             try:
                 actual = safe_eval_math(expr)
             except Exception as exc:
-                errors.append(f"meta.equations[{i}] ({label}) invalid expr '{expr}': {exc}")
+                errors.append(f"decision.equations[{i}] ({label}) invalid expr '{expr}': {exc}")
                 continue
             if not _check_close(actual, float(claimed)):
                 errors.append(
-                    f"meta.equations[{i}] ({label}) math mismatch: expr '{expr}' = {actual:.4f}, claimed {claimed}"
+                    f"decision.equations[{i}] ({label}) math mismatch: expr '{expr}' = {actual:.4f}, claimed {claimed}"
                 )
 
-    if "budget_items" in meta and meta["budget_items"] is not None:
-        items = meta["budget_items"]
+    # 5. Optional budget check (reject declared_budget_total without numeric budget_items)
+    has_items = "budget_items" in pack and pack["budget_items"] is not None
+    has_total = "declared_budget_total" in pack and pack["declared_budget_total"] is not None
+    valid_items: list[float] | None = None
+
+    if has_items:
+        items = pack["budget_items"]
         if not isinstance(items, list) or any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in items):
-            errors.append("meta.budget_items must be a list of numbers")
-        elif "declared_budget_total" in meta and meta["declared_budget_total"] is not None:
-            total = meta["declared_budget_total"]
-            if isinstance(total, bool) or not isinstance(total, (int, float)):
-                errors.append("meta.declared_budget_total must be a number")
-            else:
-                calc_total = sum(float(x) for x in items)
-                if not _check_close(calc_total, float(total)):
-                    errors.append(
-                        f"budget total mismatch: sum(budget_items) = {calc_total:.4f}, declared {total}"
-                    )
+            errors.append("decision.budget_items must be a list of numbers")
+        else:
+            valid_items = [float(x) for x in items]
+
+    if has_total:
+        total = pack["declared_budget_total"]
+        if isinstance(total, bool) or not isinstance(total, (int, float)):
+            errors.append("decision.declared_budget_total must be a number")
+        elif valid_items is None or len(valid_items) == 0:
+            errors.append("decision.declared_budget_total requires non-empty decision.budget_items")
+        else:
+            calc_total = sum(valid_items)
+            if not _check_close(calc_total, float(total)):
+                errors.append(
+                    f"budget total mismatch: sum(budget_items) = {calc_total:.4f}, declared {total}"
+                )
 
     _scan_body_redlines(body, str(body_path.name), errors)
     return errors
 
 
-def _resolve_file(path_str: str, base_dir: Path) -> Path:
-    p = Path(path_str)
-    if p.is_absolute():
-        return p
-    return (base_dir / p).resolve()
-
-
-def check_code(manifest_path: Path) -> list[str]:
-    """Validate code manifest integrity (existence of changed files and verify_cmds exit_code == 0)."""
-    errors: list[str] = []
-    if not manifest_path.is_file():
-        return [f"missing manifest file: {manifest_path}"]
-    m, err = _load_json_dict(manifest_path, "manifest")
-    if err:
-        return [err]
-    assert m is not None
-
-    base_dir = manifest_path.parent
-    changed = m.get("changed_files")
-    if not isinstance(changed, list) or not changed:
-        errors.append("changed_files must be a non-empty list")
-    else:
-        for f in changed:
-            fp = _resolve_file(str(f), base_dir)
-            if not fp.is_file():
-                errors.append(f"changed_file does not exist: {fp}")
-            elif fp.stat().st_size == 0:
-                errors.append(f"changed_file is empty: {fp}")
-            else:
-                # Only scan for Lorem ipsum in source files; do NOT scan META_LEAK_TERMS
-                # so modifying tooling or repos with meta.json never false-locks.
-                text = fp.read_text(encoding="utf-8", errors="ignore")
-                if re.search(r"Lorem\s+ipsum", text, re.IGNORECASE):
-                    errors.append(f"[{fp.name}] placeholder detected: 'Lorem ipsum'")
-
-    if not isinstance(m.get("tradeoff_summary"), str) or not m["tradeoff_summary"].strip():
-        errors.append("tradeoff_summary is required and non-empty")
-
-    vcmds = m.get("verify_cmds")
-    if not isinstance(vcmds, list) or not vcmds:
-        errors.append("verify_cmds must be a non-empty list")
-    else:
-        for i, item in enumerate(vcmds):
-            if not isinstance(item, dict) or not str(item.get("cmd", "")).strip():
-                errors.append(f"verify_cmds[{i}] missing cmd")
-                continue
-            code = item.get("exit_code")
-            if isinstance(code, bool) or code != 0:
-                errors.append(f"verify_cmds[{i}] ({item.get('cmd')}) exit_code must be 0, got {code!r}")
-
-    return errors
-
-
-def check_web(manifest_path: Path) -> list[str]:
-    errors: list[str] = []
-    if not manifest_path.is_file():
-        return [f"missing manifest file: {manifest_path}"]
-    m, err = _load_json_dict(manifest_path, "manifest")
-    if err:
-        return [err]
-    assert m is not None
-
-    base_dir = manifest_path.parent
-    entry = str(m.get("entry_file", "")).strip()
-    if not entry:
-        errors.append("entry_file is required")
-    else:
-        ep = _resolve_file(entry, base_dir)
-        if not ep.is_file() or ep.stat().st_size == 0:
-            errors.append(f"entry_file missing or empty: {ep}")
-
-    if not isinstance(m.get("style_bet"), str) or not m["style_bet"].strip():
-        errors.append("style_bet is required and non-empty")
-
-    cliches = m.get("rejected_cliches")
-    if not isinstance(cliches, list) or len([c for c in cliches if str(c).strip()]) < 2:
-        errors.append("rejected_cliches must list at least 2 non-empty rejected defaults")
-
-    if "build_cmd_exit_code" in m and m["build_cmd_exit_code"] is not None:
-        if isinstance(m["build_cmd_exit_code"], bool) or m["build_cmd_exit_code"] != 0:
-            errors.append(f"build_cmd_exit_code must be 0, got {m['build_cmd_exit_code']!r}")
-
-    changed = m.get("changed_files")
-    if not isinstance(changed, list) or not changed:
-        errors.append("changed_files must be a non-empty list")
-    else:
-        for f in changed:
-            fp = _resolve_file(str(f), base_dir)
-            if not fp.is_file() or fp.stat().st_size == 0:
-                errors.append(f"changed_file missing or empty: {fp}")
-                continue
-            suf = fp.suffix.lower()
-            if suf in (".html", ".htm", ".css", ".js", ".mjs", ".ts", ".tsx", ".jsx"):
-                raw = fp.read_text(encoding="utf-8", errors="ignore")
-                if re.search(r"Lorem\s+ipsum", raw, re.IGNORECASE):
-                    errors.append(f"[{fp.name}] placeholder detected: 'Lorem ipsum'")
-                for bad_url in (r"https?://(?:www\.)?example\.com\b", r"placeholder\.com"):
-                    m_url = re.search(bad_url, _strip_comments_and_tests(raw, suf), re.IGNORECASE)
-                    if m_url:
-                        errors.append(f"[{fp.name}] placeholder URL detected: '{m_url.group(0)}'")
-                if suf in (".html", ".htm"):
-                    visible = _strip_comments_and_tests(raw, suf)
-                    for pat in (re.compile(r"\bTODO\b"), re.compile(r"\bTBD\b")):
-                        mp = pat.search(visible)
-                        if mp:
-                            errors.append(f"[{fp.name}] visible placeholder detected: '{mp.group(0)}'")
-
-    return errors
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Thinking Flow v6.1.0 deterministic gate")
+    parser = argparse.ArgumentParser(description=f"Thinking Flow v{VERSION} deterministic decision gate")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_dec = sub.add_parser("check-decision")
-    p_dec.add_argument("--anchor", required=True)
-    p_dec.add_argument("--meta", required=True)
+    p_dec.add_argument("--decision", required=True)
     p_dec.add_argument("--body", required=True)
     p_dec.add_argument("--max-chars", type=int, default=4800)
     p_dec.add_argument("--min-chars", type=int, default=80)
     p_dec.add_argument("--workspace", default="")
 
-    p_code = sub.add_parser("check-code")
-    p_code.add_argument("--manifest", required=True)
-
-    p_web = sub.add_parser("check-web")
-    p_web.add_argument("--manifest", required=True)
-
     args = parser.parse_args()
     if args.command == "check-decision":
         ws = Path(args.workspace) if args.workspace else None
         errs = check_decision(
-            Path(args.anchor),
-            Path(args.meta),
+            Path(args.decision),
             Path(args.body),
             max_chars=args.max_chars,
             min_chars=args.min_chars,
             workspace=ws,
         )
-        print(json.dumps({"ok": not errs, "errors": errs}, ensure_ascii=False, indent=2))
-        return 0 if not errs else 1
-    if args.command == "check-code":
-        errs = check_code(Path(args.manifest))
-        print(json.dumps({"ok": not errs, "errors": errs}, ensure_ascii=False, indent=2))
-        return 0 if not errs else 1
-    if args.command == "check-web":
-        errs = check_web(Path(args.manifest))
         print(json.dumps({"ok": not errs, "errors": errs}, ensure_ascii=False, indent=2))
         return 0 if not errs else 1
     return 1

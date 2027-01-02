@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal stdlib helpers for thinking-flow v5 PreInvocation and Stop hooks."""
+"""Minimal stdlib helpers for Thinking Flow v6.2.0 PreInvocation and Stop hooks."""
 
 import hashlib
 import json
@@ -8,6 +8,21 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+VERSION = "6.2.0"
+
+ESCAPE_PATTERNS = (
+    "不用走思维流",
+    "不走思维流",
+    "别走思维流",
+    "跳过思维流",
+    "不用思维流",
+    "跳过流程",
+    "不用走流",
+    "跳过盲审",
+    "不用盲审",
+    "别走盲审",
+)
 
 DEFAULT_STATE = {
     "last_tone_step": None,
@@ -134,19 +149,20 @@ def _extract_step_index(entry: Dict[str, Any]) -> Optional[int]:
         return None
 
 
-def get_current_turn_entries(
+def get_current_turn_info(
     transcript_path: str,
     max_scan_bytes: int = 16 * 1024 * 1024,
-) -> Tuple[Optional[int], List[Dict[str, Any]]]:
+) -> Tuple[Optional[int], Optional[str], List[Dict[str, Any]]]:
+    """Return (user_step_index, user_input_content, entries_after_user_input)."""
     if not transcript_path:
-        return None, []
+        return None, None, []
     p = Path(transcript_path)
     if not p.is_file():
-        return None, []
+        return None, None, []
     try:
         size = p.stat().st_size
         if size <= 0:
-            return None, []
+            return None, None, []
 
         limit = min(size, max_scan_bytes)
         window = min(262144, limit)
@@ -162,16 +178,87 @@ def get_current_turn_entries(
                 for idx in range(len(entries) - 1, -1, -1):
                     obj = entries[idx]
                     if obj.get("type") == "USER_INPUT" and obj.get("source") == "USER_EXPLICIT":
-                        return _extract_step_index(obj), entries[idx + 1 :]
+                        content = obj.get("content") if isinstance(obj.get("content"), str) else None
+                        return _extract_step_index(obj), content, entries[idx + 1 :]
 
                 if read_start == 0 or window >= limit:
                     break
                 window = min(window * 2, limit)
 
         for idx in range(len(entries) - 1, -1, -1):
-            if entries[idx].get("type") == "USER_INPUT":
-                return _extract_step_index(entries[idx]), entries[idx + 1 :]
+            obj = entries[idx]
+            if obj.get("type") == "USER_INPUT":
+                content = obj.get("content") if isinstance(obj.get("content"), str) else None
+                return _extract_step_index(obj), content, entries[idx + 1 :]
 
-        return None, entries
+        return None, None, entries
     except Exception:
-        return None, []
+        return None, None, []
+
+
+def get_current_turn_entries(
+    transcript_path: str,
+    max_scan_bytes: int = 16 * 1024 * 1024,
+) -> Tuple[Optional[int], List[Dict[str, Any]]]:
+    step, _, entries = get_current_turn_info(transcript_path, max_scan_bytes=max_scan_bytes)
+    return step, entries
+
+
+def read_last_assistant_turn(
+    transcript_path: str,
+    max_scan_bytes: int = 2 * 1024 * 1024,
+) -> Tuple[Optional[int], str, str]:
+    """Return (assistant_step_index, assistant_content, preceding_user_input).
+
+    Uses progressive doubling backwards scan so long replies or large tool outputs
+    beyond 32KB are still found without reading the entire transcript.
+    """
+    if not transcript_path:
+        return None, "", ""
+    p = Path(transcript_path)
+    if not p.is_file():
+        return None, "", ""
+    try:
+        size = p.stat().st_size
+        if size <= 0:
+            return None, "", ""
+
+        limit = min(size, max_scan_bytes)
+        window = min(32768, limit)
+
+        with p.open("rb") as f:
+            while True:
+                read_start = max(0, size - window)
+                f.seek(read_start)
+                chunk = f.read(size - read_start)
+                entries = _parse_json_entries(chunk, drop_partial_first=(read_start > 0))
+
+                reply_idx: Optional[int] = None
+                for idx in range(len(entries) - 1, -1, -1):
+                    obj = entries[idx]
+                    if (
+                        obj.get("source") == "MODEL"
+                        and obj.get("type") == "PLANNER_RESPONSE"
+                        and isinstance(obj.get("content"), str)
+                        and obj["content"].strip()
+                    ):
+                        reply_idx = idx
+                        break
+
+                if reply_idx is not None:
+                    prev_user = ""
+                    for j in range(reply_idx - 1, -1, -1):
+                        u = entries[j]
+                        if u.get("type") == "USER_INPUT" and isinstance(u.get("content"), str):
+                            prev_user = u["content"]
+                            break
+                    if prev_user or read_start == 0 or window >= limit:
+                        reply_obj = entries[reply_idx]
+                        return _extract_step_index(reply_obj), reply_obj["content"], prev_user
+
+                if read_start == 0 or window >= limit:
+                    break
+                window = min(window * 2, limit)
+    except Exception:
+        return None, "", ""
+    return None, "", ""
